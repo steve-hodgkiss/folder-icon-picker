@@ -40,5 +40,7 @@ if [[ -f $ICON ]]; then
 fi
 
 # Ad-hoc signature with the hardened runtime (blocks code injection).
+# Strip extended attributes first: iCloud Drive and Finder add some that codesign rejects.
+xattr -cr "$APP"
 codesign --force --options runtime --sign - "$APP"
 echo "Built $APP"

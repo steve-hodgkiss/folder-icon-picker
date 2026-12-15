@@ -20,7 +20,7 @@ import FoundationModels
 let iconsDir = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Mac Icons", isDirectory: true)
 let imageExtensions: Set<String> = ["icns", "png", "jpg", "jpeg", "ico", "heic", "tif", "tiff", "gif", "webp"]
-let searchEndpoint = URL(string: "https://api.macosicons.com/api/search")!
+let searchEndpoint = URL(string: "https://api.macosicons.com/api/v1/search")!
 
 /// Safety limits for anything that comes from the internet or disk.
 enum Limits {
@@ -308,10 +308,49 @@ final class Candidate {
     let name: String
     let detail: String
     let source: IconSource
+    /// Extra lines for the tooltip (designer, style badges).
+    var notes: [String] = []
+    /// The designer's web page, if macOSicons has one (validated public https only).
+    var designerURL: URL?
     var image: NSImage?
     var loading = false
     init(name: String, detail: String, source: IconSource) {
         self.name = name; self.detail = detail; self.source = source
+    }
+}
+
+/// Search preferences, remembered between launches.
+struct SearchSettings: Equatable {
+    var smart = true            // semantic search: matches what icons look like, not just names
+    var macOSOnly = true
+    var liquidGlass = false
+    var darkMode = false
+    var officialOnly = false
+
+    private static let defaults = UserDefaults.standard
+    static func load() -> SearchSettings {
+        var s = SearchSettings()
+        if defaults.object(forKey: "smartSearch") != nil { s.smart = defaults.bool(forKey: "smartSearch") }
+        if defaults.object(forKey: "macOSOnly") != nil { s.macOSOnly = defaults.bool(forKey: "macOSOnly") }
+        s.liquidGlass = defaults.bool(forKey: "liquidGlassOnly")
+        s.darkMode = defaults.bool(forKey: "darkModeOnly")
+        s.officialOnly = defaults.bool(forKey: "officialOnly")
+        return s
+    }
+    func save() {
+        let d = Self.defaults
+        d.set(smart, forKey: "smartSearch"); d.set(macOSOnly, forKey: "macOSOnly")
+        d.set(liquidGlass, forKey: "liquidGlassOnly"); d.set(darkMode, forKey: "darkModeOnly")
+        d.set(officialOnly, forKey: "officialOnly")
+    }
+    /// Filter strings for the API. Built only from these fixed rules, never from user text.
+    var filters: [String] {
+        var f: [String] = []
+        if macOSOnly { f.append(#"platform = "macOS""#) }
+        if liquidGlass { f.append("isLiquidGlass = true") }
+        if darkMode { f.append("isDarkMode = true") }
+        if officialOnly { f.append("isOfficial = true") }
+        return f
     }
 }
 
@@ -322,9 +361,29 @@ struct SearchResponse: Decodable {
         let lowResPngUrl: String?
         let downloads: Int?
         let usersName: String?
+        let credit: String?
+        let designedBy: String?
+        let designedByUrl: String?
+        let isOfficial: Bool?
+        let isLiquidGlass: Bool?
+        let isDarkMode: Bool?
+        let platform: String?
+    }
+    struct Semantic: Decodable {
+        let applied: Bool?
+        let reason: String?
     }
     let hits: [Hit]?
     let message: String?
+    let semantic: Semantic?
+}
+
+/// Keep text from the API to one tidy line of limited length.
+func cleanText(_ text: String?, max: Int) -> String? {
+    guard let text else { return nil }
+    let cleaned = String(text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        .map(Character.init)).trimmingCharacters(in: .whitespaces)
+    return cleaned.isEmpty ? nil : String(cleaned.prefix(max))
 }
 
 func localCandidates(matching query: String) -> [Candidate] {
@@ -341,33 +400,64 @@ func localCandidates(matching query: String) -> [Candidate] {
         .map { Candidate(name: $0.deletingPathExtension().lastPathComponent, detail: "", source: .local($0)) }
 }
 
-func remoteCandidates(matching query: String, apiKey: String) async throws -> [Candidate] {
+/// macOSicons' per-second limit was hit; the caller waits briefly and retries.
+struct RateLimited: Error {}
+/// The monthly search allowance is used up; no point searching again this session.
+struct QuotaExhausted: Error {}
+
+struct RemoteResults {
+    let candidates: [Candidate]
+    let total: Int?
+    /// Set when smart search was asked for but the server fell back to name matching.
+    let smartFellBack: Bool
+}
+
+func remoteCandidates(matching query: String, apiKey: String, settings: SearchSettings) async throws -> RemoteResults {
     var request = URLRequest(url: searchEndpoint)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
     request.setValue("FolderIconPicker/1.1", forHTTPHeaderField: "User-Agent")
-    let body: [String: Any] = ["query": String(query.prefix(100)),
-                               "searchOptions": ["hitsPerPage": 60, "page": 1]]
+    var options: [String: Any] = ["hitsPerPage": 50, "page": 1, "filters": settings.filters]
+    if settings.smart { options["mode"] = "semantic" }
+    let body: [String: Any] = ["query": String(query.prefix(100)), "searchOptions": options]
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
     let (data, status) = try await fetch(request, maxBytes: Limits.apiResponseBytes)
+    struct Totals: Decodable { let totalHits: Int? }
     let decoded = try? JSONDecoder().decode(SearchResponse.self, from: data)
+    let total = (try? JSONDecoder().decode(Totals.self, from: data))?.totalHits
     guard (200..<300).contains(status) else {
         if status == 401 || status == 403 { throw AppError("macOSicons rejected the API key – click “API Key” to update it.") }
-        if status == 429 { throw AppError("macOSicons rate limit reached – try again shortly.") }
+        if status == 429 {
+            struct Limit: Decodable { let message: String?; let statusMessage: String? }
+            let info = try? JSONDecoder().decode(Limit.self, from: data)
+            let text = [info?.message, info?.statusMessage].compactMap { cleanText($0, max: 140) }.joined(separator: " ")
+            if text.lowercased().contains("second") { throw RateLimited() }
+            throw QuotaExhausted()   // monthly allowance used up
+        }
         throw AppError("macOSicons search failed (HTTP \(status)).")   // don't echo server text
     }
-    return (decoded?.hits ?? []).prefix(100).compactMap { hit in
-        guard let rawName = hit.appName, let icns = hit.icnsUrl.flatMap(URL.init(string:)),
+    let candidates: [Candidate] = (decoded?.hits ?? []).prefix(100).compactMap { hit in
+        guard let name = cleanText(hit.appName, max: 60), let icns = hit.icnsUrl.flatMap(URL.init(string:)),
               isSafeRemoteURL(icns) else { return nil }
-        let name = String(rawName.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(60).map(Character.init))
-        var detail = ""
-        if let user = hit.usersName?.prefix(30), !user.isEmpty { detail = String(user) }
-        if let d = hit.downloads { detail += detail.isEmpty ? "↓ \(d)" : "  ·  ↓ \(d)" }
+        let designer = cleanText(hit.designedBy, max: 40) ?? cleanText(hit.credit, max: 40) ?? cleanText(hit.usersName, max: 40)
+        var parts: [String] = []
+        if hit.isOfficial == true { parts.append("Official") } else if let designer { parts.append(designer) }
+        if let d = hit.downloads { parts.append("↓ \(d)") }
         let thumb = hit.lowResPngUrl.flatMap(URL.init(string:)).flatMap { isSafeRemoteURL($0) ? $0 : nil }
-        return Candidate(name: name, detail: detail, source: .remote(icns: icns, thumbnail: thumb))
+        let candidate = Candidate(name: name, detail: parts.joined(separator: "  ·  "), source: .remote(icns: icns, thumbnail: thumb))
+        if let designer { candidate.notes.append(hit.isOfficial == true ? "Official icon by \(designer)" : "Designed by \(designer)") }
+        var style: [String] = []
+        if hit.isLiquidGlass == true { style.append("Liquid Glass") }
+        if hit.isDarkMode == true { style.append("Dark mode") }
+        if let platform = cleanText(hit.platform, max: 10) { style.append(platform) }
+        if !style.isEmpty { candidate.notes.append(style.joined(separator: " · ")) }
+        candidate.designerURL = hit.designedByUrl.flatMap(URL.init(string:)).flatMap { isSafeRemoteURL($0) ? $0 : nil }
+        return candidate
     }
+    let fellBack = settings.smart && decoded?.semantic?.applied == false
+    return RemoteResults(candidates: candidates, total: total, smartFellBack: fellBack)
 }
 
 // MARK: - Styling helpers
@@ -419,26 +509,190 @@ final class TileView: NSView {
     override func mouseExited(with event: NSEvent) { isHovered = false }
 }
 
-/// Capsule-shaped suggestion button.
-final class ChipButton: NSButton {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        isBordered = false
+/// A coloured capsule button with its icon and text centred together.
+/// Toggle pills are filled with their colour when on and softly tinted when off;
+/// momentary pills (search ideas) are always softly tinted and darken on hover.
+final class Pill: NSControl {
+    enum Kind { case toggle, momentary, segment }
+    let kind: Kind
+    let tint: NSColor
+    let title: String
+    var isOn: Bool { didSet { refresh() } }
+    private var isHovered = false { didSet { refresh() } }
+    private var isPressed = false { didSet { refresh() } }
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private var tracking: NSTrackingArea?
+
+    private let height: CGFloat
+
+    init(_ title: String, symbolName: String?, tint: NSColor, kind: Kind = .toggle, isOn: Bool = false,
+         height: CGFloat = 26, target: AnyObject?, action: Selector?) {
+        self.title = title; self.tint = tint; self.kind = kind; self.isOn = isOn; self.height = height
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
         wantsLayer = true
         layer?.cornerCurve = .continuous
-        font = .systemFont(ofSize: 12, weight: .medium)
-        contentTintColor = .controlAccentColor
-        setButtonType(.momentaryChange)
+        layer?.cornerRadius = height / 2
+        label.stringValue = title
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.alignment = .center
+        var views: [NSView] = [label]
+        if let symbolName, let image = symbol(symbolName, size: 11, weight: .semibold) {
+            iconView.image = image
+            iconView.imageScaling = .scaleNone
+            iconView.setContentHuggingPriority(.required, for: .horizontal)
+            views.insert(iconView, at: 0)
+        }
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            heightAnchor.constraint(equalToConstant: height),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(kind == .toggle ? .checkBox : kind == .segment ? .radioButton : .button)
+        setAccessibilityLabel(title)
+        refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
+
     override var intrinsicContentSize: NSSize {
-        let s = super.intrinsicContentSize
-        return NSSize(width: s.width + 22, height: 26)
+        let iconWidth: CGFloat = iconView.image == nil ? 0 : (iconView.image!.size.width + 5)
+        return NSSize(width: ceil(label.intrinsicContentSize.width + iconWidth + 24), height: height)
     }
+
+    /// Colour scheme: neutral when off (only the icon is coloured), a soft wash of the
+    /// pill's colour with a matching outline when on, and readable label-coloured text.
+    func refresh() {
+        let neutral = NSColor.labelColor
+        var background: NSColor, border: NSColor, text: NSColor, icon: NSColor
+        switch kind {
+        case .toggle where isOn:
+            background = tint.withAlphaComponent(isPressed ? 0.38 : isHovered ? 0.30 : 0.24)
+            border = tint.withAlphaComponent(0.8)
+            text = .labelColor
+            icon = tint
+        case .toggle:
+            background = neutral.withAlphaComponent(isPressed ? 0.16 : isHovered ? 0.10 : 0.05)
+            border = neutral.withAlphaComponent(0.12)
+            text = .secondaryLabelColor
+            icon = tint.withAlphaComponent(0.85)
+        case .momentary:
+            background = tint.withAlphaComponent(isPressed ? 0.36 : isHovered ? 0.26 : 0.16)
+            border = tint.withAlphaComponent(0.35)
+            text = .labelColor
+            icon = tint
+        case .segment:
+            background = isOn ? neutral.withAlphaComponent(0.16) : neutral.withAlphaComponent(isHovered ? 0.06 : 0)
+            border = .clear
+            text = isOn ? .labelColor : .secondaryLabelColor
+            icon = isOn ? tint : .secondaryLabelColor
+        }
+        label.textColor = text
+        iconView.contentTintColor = icon
+        // Resolve dynamic colours for the current light/dark appearance.
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = background.cgColor
+            layer?.borderColor = border.cgColor
+        }
+        layer?.borderWidth = border == .clear ? 0 : 1
+        setAccessibilityValue(kind == .momentary ? nil : (isOn ? 1 : 0))
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()   // re-resolve dynamic colours for light/dark mode
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseDown(with event: NSEvent) { isPressed = true }
+    override func mouseUp(with event: NSEvent) {
+        isPressed = false
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        if kind == .toggle { isOn.toggle() }
+        sendAction(action, to: target)
+    }
+    override func accessibilityPerformPress() -> Bool {
+        if kind == .toggle { isOn.toggle() }
+        sendAction(action, to: target)
+        return true
+    }
+}
+
+/// Fixed-width label at the start of an options row, so the rows line up.
+func rowLabel(_ text: String, symbolName: String, tint: NSColor) -> NSView {
+    let icon = NSImageView(image: symbol(symbolName, size: 12, weight: .semibold) ?? NSImage())
+    icon.contentTintColor = tint
+    let label = NSTextField(labelWithString: text)
+    label.font = .systemFont(ofSize: 12, weight: .semibold)
+    label.textColor = .secondaryLabelColor
+    let stack = NSStackView(views: [icon, label])
+    stack.spacing = 5
+    stack.alignment = .centerY
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    stack.widthAnchor.constraint(equalToConstant: 72).isActive = true
+    return stack
+}
+
+/// Rounded neutral track holding segment pills, like a native segmented control.
+final class SegmentTrack: NSView {
+    init(_ pills: [Pill]) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = 13
+        let stack = NSStackView(views: pills)
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 26),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
-        layer?.cornerRadius = bounds.height / 2
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isHighlighted ? 0.28 : 0.13).cgColor
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+        layer?.borderWidth = 1
+    }
+}
+
+/// Thin vertical divider between groups of pills.
+func pillDivider() -> NSView {
+    let box = NSBox()
+    box.boxType = .separator
+    box.translatesAutoresizingMaskIntoConstraints = false
+    box.heightAnchor.constraint(equalToConstant: 16).isActive = true
+    return box
+}
+
+/// Collection view that asks its owner for a right-click menu for the clicked icon.
+final class IconCollectionView: NSCollectionView {
+    var menuProvider: ((IndexPath) -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let path = indexPathForItem(at: point) else { return nil }
+        return menuProvider?(path)
     }
 }
 
@@ -543,11 +797,22 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     let folders: [URL]
     let window: NSWindow
     let searchField = NSSearchField()
-    let collectionView = NSCollectionView()
+    let collectionView = IconCollectionView()
     let statusLabel = NSTextField(labelWithString: "")
     let spinner = NSProgressIndicator()
     let emptyLabel = NSTextField(labelWithString: "")
     let suggestionRow = NSStackView()
+    let filterRow = NSStackView()
+    var smartPill: Pill!
+    var exactPill: Pill!
+    var settings = SearchSettings.load()
+    var lastRemoteSearch = Date.distantPast
+    /// Results already fetched this session, so repeating a search costs nothing.
+    var remoteCache: [String: RemoteResults] = [:]
+    /// Set once macOSicons says the monthly allowance is used up.
+    var quotaExhausted = false
+    /// Shorter searches are matched against your library only.
+    static let minimumOnlineQueryLength = 3
     var applyButton: NSButton!
     var library: [Candidate] = []
     var remote: [Candidate] = []
@@ -556,10 +821,13 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     /// The API key, read from the Keychain once per launch and off the main thread
     /// (macOS may show a Keychain permission prompt, which must not freeze the window).
     var cachedKey: String??
+    /// One shared Keychain read, so several quick searches can't queue up several prompts.
+    var keyTask: Task<String?, Never>?
 
     func apiKey() async -> String? {
         if let cachedKey { return cachedKey }
-        let key = await Task.detached { APIKey.load() }.value
+        if keyTask == nil { keyTask = Task.detached { APIKey.load() } }
+        let key = await keyTask!.value
         cachedKey = .some(key)
         return key
     }
@@ -569,7 +837,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     init(folders: [URL]) {
         self.folders = folders
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 660),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 700),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -624,8 +892,38 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         searchField.target = self
         searchField.action = #selector(searchChanged)
 
+        // Search mode + filters. Each option has its own colour.
+        smartPill = Pill("Smart", symbolName: "sparkle.magnifyingglass", tint: .systemOrange, kind: .segment,
+                         isOn: settings.smart, height: 22, target: self, action: #selector(modeChanged(_:)))
+        exactPill = Pill("Exact", symbolName: "textformat", tint: .systemOrange, kind: .segment,
+                         isOn: !settings.smart, height: 22, target: self, action: #selector(modeChanged(_:)))
+        smartPill.toolTip = "Smart: matches what icons look like, as well as their names"
+        exactPill.toolTip = "Exact: matches icon names only"
+        let filters: [(String, String, NSColor, Bool, String)] = [
+            ("macOS only", "laptopcomputer", .systemBlue, settings.macOSOnly, "Only icons made for macOS (hides iOS icons)"),
+            ("Liquid Glass", "drop.fill", .systemTeal, settings.liquidGlass, "Only Liquid Glass style icons (the macOS 26 look)"),
+            ("Dark", "moon.fill", .systemIndigo, settings.darkMode, "Only dark mode icons"),
+            ("Official", "checkmark.seal.fill", .systemGreen, settings.officialOnly, "Only apps’ own, unaltered icons"),
+        ]
+        let filterPills = filters.enumerated().map { i, f -> Pill in
+            let pill = Pill(f.0, symbolName: f.1, tint: f.2, isOn: f.3, target: self, action: #selector(filtersChanged(_:)))
+            pill.tag = i + 1
+            pill.toolTip = f.4
+            return pill
+        }
+        let modeTrack = SegmentTrack([smartPill, exactPill])
+        let divider = pillDivider()
+        filterRow.setViews([rowLabel("Search", symbolName: "globe", tint: .systemBlue), modeTrack, divider] + filterPills,
+                           in: .leading)
+        filterRow.orientation = .horizontal
+        filterRow.alignment = .centerY
+        filterRow.spacing = 6
+        filterRow.setCustomSpacing(10, after: modeTrack)
+        filterRow.setCustomSpacing(10, after: divider)
+
         suggestionRow.orientation = .horizontal
-        suggestionRow.spacing = 8
+        suggestionRow.alignment = .centerY
+        suggestionRow.spacing = 6
 
         // Grid
         let layout = NSCollectionViewFlowLayout()
@@ -646,6 +944,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         doubleClick.numberOfClicksRequired = 2
         doubleClick.delaysPrimaryMouseButtonEvents = false
         collectionView.addGestureRecognizer(doubleClick)
+        collectionView.menuProvider = { [weak self] path in self?.contextMenu(for: path) }
 
         let scroll = NSScrollView()
         scroll.documentView = collectionView
@@ -689,7 +988,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let left = NSStackView(views: [chooseButton, removeButton, keyButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
-        for v in [header, searchField, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
+        for v in [header, searchField, filterRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -705,7 +1004,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
-            suggestionRow.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+            filterRow.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+            filterRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
+            filterRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
+            filterRow.heightAnchor.constraint(equalToConstant: 26),
+
+            suggestionRow.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 8),
             suggestionRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             suggestionRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
             suggestionRow.heightAnchor.constraint(equalToConstant: 26),
@@ -744,34 +1048,31 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     func loadSuggestions() {
         guard let folder = folders.first else { return }
-        let sparkle = NSImageView(image: symbol("sparkles", size: 14, weight: .medium) ?? NSImage())
-        sparkle.contentTintColor = .systemPurple
-        let thinking = NSTextField(labelWithString: "Apple Intelligence is thinking of ideas…")
+        let ideasLabel = { rowLabel("Ideas", symbolName: "sparkles", tint: .systemPurple) }
+        let thinking = NSTextField(labelWithString: "Apple Intelligence is thinking…")
         thinking.font = .systemFont(ofSize: 12)
-        thinking.textColor = .secondaryLabelColor
-        suggestionRow.setViews([sparkle, thinking], in: .leading)
+        thinking.textColor = .tertiaryLabelColor
+        suggestionRow.setViews([ideasLabel(), thinking], in: .leading)
         Task { @MainActor in
             let terms = await suggestSearchTerms(for: folder)
             guard !terms.isEmpty else {
-                let hint = NSTextField(labelWithString: "Tip: try searching for what’s inside the folder, e.g. “camera” or “invoice”.")
+                let hint = NSTextField(labelWithString: "Try searching for what’s inside the folder, e.g. “camera” or “invoice”.")
                 hint.font = .systemFont(ofSize: 12)
                 hint.textColor = .tertiaryLabelColor
-                self.suggestionRow.setViews([hint], in: .leading)
+                self.suggestionRow.setViews([ideasLabel(), hint], in: .leading)
                 return
             }
-            let chips = terms.map { term -> NSButton in
-                let chip = ChipButton(title: term, target: self, action: #selector(self.suggestionClicked(_:)))
-                chip.toolTip = "Search for “\(term)”"
-                return chip
+            let pills = terms.map { term -> Pill in
+                let pill = Pill(term, symbolName: nil, tint: .systemPurple, kind: .momentary,
+                                target: self, action: #selector(self.suggestionClicked(_:)))
+                pill.toolTip = "Search for “\(term)”"
+                return pill
             }
-            let label = NSTextField(labelWithString: "Ideas")
-            label.font = .systemFont(ofSize: 12, weight: .semibold)
-            label.textColor = .secondaryLabelColor
-            self.suggestionRow.setViews([sparkle, label] + chips, in: .leading)
+            self.suggestionRow.setViews([ideasLabel()] + pills, in: .leading)
         }
     }
 
-    @objc func suggestionClicked(_ sender: NSButton) {
+    @objc func suggestionClicked(_ sender: Pill) {
         searchField.stringValue = sender.title
         runSearch(immediately: true)
     }
@@ -788,7 +1089,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let query = String(searchField.stringValue.trimmingCharacters(in: .whitespaces).prefix(100))
         searchTask = Task { @MainActor in
             if !immediately {
-                try? await Task.sleep(nanoseconds: 400_000_000)
+                try? await Task.sleep(nanoseconds: 800_000_000)   // wait for a pause in typing
                 if Task.isCancelled { return }
             }
             self.library = localCandidates(matching: query)
@@ -798,23 +1099,71 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 self.setStatus("\(self.library.count) icons in your library", busy: false)
                 return
             }
+            guard query.count >= Self.minimumOnlineQueryLength else {
+                self.setStatus("\(self.library.count) in your library  ·  type at least \(Self.minimumOnlineQueryLength) letters to search macOSicons", busy: false)
+                return
+            }
+            if self.quotaExhausted {
+                self.setStatus("\(self.library.count) in your library  ·  macOSicons monthly search allowance used up", busy: false)
+                return
+            }
+            let cacheKey = "\(self.settings.smart)|\(self.settings.filters.joined(separator: "&"))|\(query.lowercased())"
+            if let cached = self.remoteCache[cacheKey] {
+                self.show(results: cached)
+                return
+            }
             guard let key = await self.apiKey(), gen == self.generation else {
                 if gen != self.generation { return }
                 self.setStatus("Add your macOSicons API key to search online too", busy: false)
                 return
             }
-            self.setStatus("Searching macOSicons…", busy: true)
+            // macOSicons allows 2 searches a second: keep at least 0.6 s between them.
+            let wait = 0.6 - Date().timeIntervalSince(self.lastRemoteSearch)
+            if wait > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                if Task.isCancelled || gen != self.generation { return }
+            }
+            self.lastRemoteSearch = Date()
+            self.setStatus(self.settings.smart ? "Smart-searching macOSicons…" : "Searching macOSicons…", busy: true)
             do {
-                let found = try await remoteCandidates(matching: query, apiKey: key)
+                var results: RemoteResults
+                do {
+                    results = try await remoteCandidates(matching: query, apiKey: key, settings: self.settings)
+                } catch is RateLimited {
+                    // Over 2 searches a second: wait a moment and try once more.
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    guard gen == self.generation, !Task.isCancelled else { return }
+                    self.lastRemoteSearch = Date()
+                    do {
+                        results = try await remoteCandidates(matching: query, apiKey: key, settings: self.settings)
+                    } catch is RateLimited {
+                        throw AppError("macOSicons is busy (limit is 2 searches a second) – try again in a moment.")
+                    }
+                }
+                self.remoteCache[cacheKey] = results
                 guard gen == self.generation else { return }
-                self.remote = found
-                self.reload(onlyRemote: true)
-                self.setStatus("\(self.library.count) in your library  ·  \(found.count) on macOSicons", busy: false)
+                self.show(results: results)
+            } catch is QuotaExhausted {
+                self.quotaExhausted = true
+                guard gen == self.generation else { return }
+                self.setStatus("\(self.library.count) in your library  ·  macOSicons monthly search allowance used up – it resets next month",
+                               busy: false)
             } catch {
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.setStatus(error.localizedDescription, busy: false)
             }
         }
+    }
+
+    func show(results: RemoteResults) {
+        remote = results.candidates
+        reload(onlyRemote: true)
+        var status = "\(library.count) in your library  ·  \(results.candidates.count)"
+        if let total = results.total, total > results.candidates.count { status += " of \(total)" }
+        status += " on macOSicons"
+        if results.smartFellBack { status += "  ·  smart search unavailable, matched names only" }
+        if results.candidates.isEmpty && !settings.filters.isEmpty { status += "  ·  try turning off some filters" }
+        setStatus(status, busy: false)
     }
 
     func reload(onlyRemote: Bool = false) {
@@ -874,7 +1223,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         item.titleLabel.stringValue = candidate.name
         item.detailLabel.stringValue = candidate.detail
         item.detailLabel.isHidden = candidate.detail.isEmpty
-        item.view.toolTip = candidate.detail.isEmpty ? candidate.name : "\(candidate.name)\n\(candidate.detail)"
+        item.view.toolTip = ([candidate.name] + candidate.notes + (candidate.notes.isEmpty && !candidate.detail.isEmpty ? [candidate.detail] : []))
+            .joined(separator: "\n")
         return item
     }
 
@@ -896,6 +1246,69 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func collectionView(_ cv: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { updateApplyButton() }
 
     func updateApplyButton() { applyButton.isEnabled = !collectionView.selectionIndexPaths.isEmpty }
+
+    @objc func modeChanged(_ sender: Pill) {
+        // Behaves like a two-way switch: whichever was clicked becomes the selected mode.
+        settings.smart = sender === smartPill
+        smartPill.isOn = settings.smart
+        exactPill.isOn = !settings.smart
+        settings.save()
+        runSearch(immediately: true)
+    }
+
+    @objc func filtersChanged(_ sender: Pill) {
+        switch sender.tag {
+        case 1: settings.macOSOnly = sender.isOn
+        case 2: settings.liquidGlass = sender.isOn
+        case 3: settings.darkMode = sender.isOn
+        case 4: settings.officialOnly = sender.isOn
+        default: break
+        }
+        settings.save()
+        runSearch(immediately: true)
+    }
+
+    func contextMenu(for path: IndexPath) -> NSMenu? {
+        guard path.item < candidates(in: path.section).count else { return nil }
+        let candidate = candidates(in: path.section)[path.item]
+        collectionView.selectionIndexPaths = [path]
+        updateApplyButton()
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Apply Icon", action: #selector(applySelected), keyEquivalent: "").target = self
+        let search = menu.addItem(withTitle: "Search for “\(candidate.name)”", action: #selector(searchForCandidate(_:)), keyEquivalent: "")
+        search.target = self
+        search.representedObject = candidate.name
+        if let url = candidate.designerURL {
+            menu.addItem(.separator())
+            let open = menu.addItem(withTitle: "Open Designer’s Page (\(url.host ?? ""))", action: #selector(openDesignerPage(_:)), keyEquivalent: "")
+            open.target = self
+            open.representedObject = url
+        }
+        if case .local(let file) = candidate.source {
+            menu.addItem(.separator())
+            let reveal = menu.addItem(withTitle: "Show in Finder", action: #selector(revealFile(_:)), keyEquivalent: "")
+            reveal.target = self
+            reveal.representedObject = file
+        }
+        return menu
+    }
+
+    @objc func searchForCandidate(_ item: NSMenuItem) {
+        guard let name = item.representedObject as? String else { return }
+        searchField.stringValue = name
+        runSearch(immediately: true)
+    }
+
+    @objc func openDesignerPage(_ item: NSMenuItem) {
+        // Re-check: only public https pages, opened in the browser.
+        guard let url = item.representedObject as? URL, isSafeRemoteURL(url) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc func revealFile(_ item: NSMenuItem) {
+        guard let url = item.representedObject as? URL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
 
     @objc func doubleClicked(_ gesture: NSClickGestureRecognizer) {
         let point = gesture.location(in: collectionView)
@@ -976,6 +1389,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             if response == .alertThirdButtonReturn {
                 APIKey.save("")
                 self.cachedKey = .some(nil)
+                self.keyTask = nil
                 self.runSearch(immediately: true)
                 return
             }
@@ -983,6 +1397,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty, APIKey.save(key) {
                 self.cachedKey = .some(key)
+                self.keyTask = nil
                 self.runSearch(immediately: true)
             } else {
                 self.setStatus("That doesn’t look like a valid API key – nothing was saved.", busy: false)

@@ -6,6 +6,13 @@ Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and 
 - **macOSicons:** a live search of macosicons.com. Any icon you pick is saved into *Mac Icons*, so your library grows.
 - **Ideas:** Apple Intelligence (on-device) reads the folder name and suggests search terms. Click one to search for it.
 
+### Searching macOSicons
+
+- **Smart / Exact:** Smart (the default) uses macOSicons' semantic search, which matches what an icon *looks like* as well as its name. Exact matches names only.
+- **Filters:** **macOS only** (on by default; hides iOS icons), **Liquid Glass**, **Dark** and **Official** (apps' own, unaltered icons). Your choices are remembered.
+- **Credit:** each result shows its designer (or "Official") and download count. Hover for details. Right-click for the designer's page, a search for that name, or Show in Finder for library icons.
+- **Saving your allowance:** online search starts after you pause typing, and only for 3 or more letters. Repeat searches in the same window are free, because results are kept. Once the monthly allowance is used up, the app says so and keeps searching your library only.
+
 Double-click an icon, or select it and press Return, to apply it. **Remove Icon** restores the standard folder look. **Choose File…** lets you use any image. You can select several folders at once.
 
 ![Folder Icon Picker: Apple Intelligence ideas, your icon library and macOSicons results](docs/screenshot.png)
