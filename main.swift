@@ -210,9 +210,15 @@ struct FolderDecoration: Hashable {
     }
     /// "car.fill" for symbols; the Unicode name ("Slice of pizza") for emoji.
     var displayName: String {
-        guard kind == .emoji, let name = value.unicodeScalars.first?.properties.name else { return value }
-        let lower = name.lowercased()
-        return lower.prefix(1).uppercased() + lower.dropFirst()
+        let words: String
+        if kind == .emoji {
+            guard let name = value.unicodeScalars.first?.properties.name else { return value }
+            words = name.lowercased()
+        } else {
+            // "document.viewfinder.fill" → "Document viewfinder"
+            words = value.split(separator: ".").filter { $0 != "fill" }.joined(separator: " ")
+        }
+        return words.prefix(1).uppercased() + words.dropFirst()
     }
     var json: Data { (try? JSONSerialization.data(withJSONObject: [kind.rawValue: value])) ?? Data() }
 }
@@ -433,30 +439,36 @@ func findSymbols(for words: [String], limit: Int = 10) -> [FolderDecoration] {
         .filter { $0.count >= 3 && !styleWords.contains($0) && seenWords.insert($0).inserted }
     guard !wanted.isEmpty else { return [] }
     let fussy = ["badge", "slash", "circle", "square", "rectangle", "app", "trianglebadge", "dashed", "hi", "ar", "he", "ja", "ko", "th", "zh", "rtl"]
-    var scored: [(String, Int)] = []
+    var scored: [(String, Int, String)] = []   // name, score, the word that matched best
     for (name, keywords) in symbolKeywords {
         let parts = name.split(separator: ".").map(String.init)
         guard parts.count <= 4 else { continue }   // long names are niche variants
-        var score = 0
+        var score = 0, best = 0, bestWord = ""
         for (rank, word) in wanted.enumerated() {
             let weight = max(1, 6 - rank)   // earlier words matter more
-            if parts.first.map({ stem($0) == word }) == true { score += 10 * weight }
-            else if parts.contains(where: { stem($0) == word }) { score += 6 * weight }
-            else if keywords.contains(where: { stem($0) == word }) { score += 2 * weight }
+            var gain = 0
+            if parts.first.map({ stem($0) == word }) == true { gain = 10 * weight }
+            else if parts.contains(where: { stem($0) == word }) { gain = 6 * weight }
+            else if keywords.contains(where: { stem($0) == word }) { gain = 2 * weight }
+            score += gain
+            if gain > best { best = gain; bestWord = word }
         }
         guard score > 0 else { continue }
         if parts.last == "fill" { score += 3 }
         score -= parts.filter { fussy.contains($0) }.count * 6 + parts.count * 3
-        scored.append((name, score))
+        scored.append((name, score, bestWord))
     }
-    var seen = Set<String>(), perFamily: [String: Int] = [:]
+    var seen = Set<String>(), perFamily: [String: Int] = [:], perWord: [String: Int] = [:]
     return scored.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
         .compactMap { pair -> FolderDecoration? in
             // Show one style per symbol (preferring filled), and at most two of a family (photo, photo.stack…).
             let base = pair.0.hasSuffix(".fill") ? String(pair.0.dropLast(5)) : pair.0
             let family = String(base.split(separator: ".").first ?? "")
-            guard perFamily[family, default: 0] < 2, seen.insert(base).inserted else { return nil }
+            // Variety: at most two of a family (photo, photo.stack…) and two per matching word (document…).
+            guard perFamily[family, default: 0] < 2, perWord[pair.2, default: 0] < 2,
+                  seen.insert(base).inserted else { return nil }
             perFamily[family, default: 0] += 1
+            perWord[pair.2, default: 0] += 1
             return FolderDecoration.bestSymbol(base)
         }
         .prefix(limit).map { $0 }
@@ -733,6 +745,8 @@ func localCandidates(matching query: String, smart: Bool = false, related: [Stri
         guard score > 0 else { continue }
         scored.append((Candidate(name: name, detail: detail, source: .local(url)), score))
     }
+    // Apple Intelligence's picks can be loose, so they're shown only when nothing else matches.
+    if scored.contains(where: { $0.1 != 60 }) { scored.removeAll { $0.1 == 60 } }
     return scored
         .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.name.localizedStandardCompare($1.0.name) == .orderedAscending }
         .map(\.0)
@@ -854,7 +868,7 @@ final class Pill: NSControl {
     enum Kind { case toggle, momentary, segment }
     let kind: Kind
     let tint: NSColor
-    let title: String
+    var title: String { didSet { label.stringValue = title; setAccessibilityLabel(title); invalidateIntrinsicContentSize() } }
     var isOn: Bool { didSet { refresh() } }
     private var isHovered = false { didSet { refresh() } }
     private var isPressed = false { didSet { refresh() } }
@@ -971,6 +985,54 @@ final class Pill: NSControl {
         sendAction(action, to: target)
         return true
     }
+}
+
+/// A small round colour swatch; "None" is drawn as an outlined circle with a slash. Radio-style.
+final class ColourDot: NSControl {
+    let colour: FolderColour
+    var isOn = false { didSet { needsDisplay = true; setAccessibilityValue(isOn ? 1 : 0) } }
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    init(_ colour: FolderColour, target: AnyObject, action: Selector) {
+        self.colour = colour
+        super.init(frame: .zero)
+        self.target = target; self.action = action
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 22).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
+        toolTip = colour == .none ? "No colour (keep the folder’s current colour)" : "\(colour.name) – adds Finder’s \(colour.name) tag"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(colour.name)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ring = bounds.insetBy(dx: 1, dy: 1)
+        let dot = bounds.insetBy(dx: 4, dy: 4)
+        if isOn || hovered {
+            (isOn ? NSColor.labelColor : NSColor.labelColor.withAlphaComponent(0.35)).setStroke()
+            let r = NSBezierPath(ovalIn: ring); r.lineWidth = 1.5; r.stroke()
+        }
+        if colour == .none {
+            NSColor.secondaryLabelColor.setStroke()
+            let c = NSBezierPath(ovalIn: dot.insetBy(dx: 0.75, dy: 0.75)); c.lineWidth = 1.5; c.stroke()
+            let slash = NSBezierPath()
+            slash.move(to: NSPoint(x: dot.minX + 3, y: dot.minY + 3)); slash.line(to: NSPoint(x: dot.maxX - 3, y: dot.maxY - 3))
+            slash.lineWidth = 1.5; slash.stroke()
+        } else {
+            colour.color.setFill(); NSBezierPath(ovalIn: dot).fill()
+        }
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        sendAction(action, to: target)
+    }
+    override func accessibilityPerformPress() -> Bool { sendAction(action, to: target); return true }
 }
 
 /// Fixed-width label at the start of an options row, so the rows line up.
@@ -1140,7 +1202,6 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     let spinner = NSProgressIndicator()
     let emptyLabel = NSTextField(labelWithString: "")
     let suggestionRow = NSStackView()
-    let filterRow = NSStackView()
     var smartPill: Pill!
     var exactPill: Pill!
     var settings = SearchSettings.load()
@@ -1169,8 +1230,18 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var decorationsQuery: String??
     var decorationsTask: Task<Void, Never>?
     var colour: FolderColour = .none
-    var colourPills: [Pill] = []
-    let colourRow = NSStackView()
+    var colourDots: [ColourDot] = []
+    /// Tabs: 0 Library, 1 Symbols & Emoji, 2 macOSicons. The grid shows only the current tab's list.
+    var currentTab = min(max(UserDefaults.standard.integer(forKey: "lastTab"), 0), 2)
+    var tabPills: [Pill] = []
+    let optionsRow = NSStackView()
+    var modeTrack: NSView!
+    var filtersButton: Pill!
+    var colourStack: NSStackView!
+    var firstSearch = true
+    /// The folder icon in the header, which previews the selected icon.
+    let folderIcon = NSImageView()
+    var originalFolderIcon: NSImage?
     var remote: [Candidate] = []
     var generation = 0
     var searchTask: Task<Void, Never>?
@@ -1194,7 +1265,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     init(folders: [URL]) {
         self.folders = folders
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 740),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 680),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -1211,7 +1282,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         loadDecorations(for: nil)
     }
 
-    func candidates(in section: Int) -> [Candidate] { [library, decorations, remote][section] }
+    func list(_ tab: Int) -> [Candidate] { [library, decorations, remote][tab] }
+    func candidates(in section: Int) -> [Candidate] { section == currentTab ? list(section) : [] }
 
     // MARK: Layout
 
@@ -1223,9 +1295,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         window.contentView = root
 
         // Header: folder icon + title
-        let folderIcon = NSImageView(image: folders.first.map { NSWorkspace.shared.icon(forFile: $0.path) }
-                                     ?? NSWorkspace.shared.icon(for: .folder))
+        originalFolderIcon = folders.first.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSWorkspace.shared.icon(for: .folder)
+        folderIcon.image = originalFolderIcon
         folderIcon.imageScaling = .scaleProportionallyUpOrDown
+        folderIcon.toolTip = "Preview of the selected icon"
         let title = NSTextField(labelWithString: "Choose an icon")
         title.font = .systemFont(ofSize: 22, weight: .bold)
         let target = folders.count == 1 ? "for “\(folders[0].lastPathComponent)”" : "for \(folders.count) folders"
@@ -1250,59 +1323,59 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         searchField.target = self
         searchField.action = #selector(searchChanged)
 
-        // Search mode + filters. Each option has its own colour.
+        // Tabs, one per source, with counts.
+        let tabSpecs: [(String, String)] = [("Library", "icloud"), ("Symbols & Emoji", "face.smiling"), ("macOSicons", "globe")]
+        tabPills = tabSpecs.enumerated().map { i, t in
+            let pill = Pill(t.0, symbolName: t.1, tint: .controlAccentColor, kind: .segment, isOn: i == currentTab,
+                            height: 22, target: self, action: #selector(tabClicked(_:)))
+            pill.tag = i
+            return pill
+        }
+        tabPills[0].toolTip = "Icons in iCloud Drive/Mac Icons"
+        tabPills[1].toolTip = "An SF Symbol or emoji on a standard folder, in a Finder colour"
+        tabPills[2].toolTip = "Search macosicons.com (only searched while this tab is open, to save your allowance)"
+        let tabTrack = SegmentTrack(tabPills)
+
+        // Options for the current tab, on the right of the same row.
         smartPill = Pill("Smart", symbolName: "sparkle.magnifyingglass", tint: .systemOrange, kind: .segment,
                          isOn: settings.smart, height: 22, target: self, action: #selector(modeChanged(_:)))
         exactPill = Pill("Exact", symbolName: "textformat", tint: .systemOrange, kind: .segment,
                          isOn: !settings.smart, height: 22, target: self, action: #selector(modeChanged(_:)))
         smartPill.toolTip = "Smart: also finds related icons – in your library using Apple Intelligence on this Mac, and on macOSicons by what icons look like"
         exactPill.toolTip = "Exact: matches icon names only"
-        let filters: [(String, String, NSColor, Bool, String)] = [
-            ("macOS only", "laptopcomputer", .systemBlue, settings.macOSOnly, "Only icons made for macOS (hides iOS icons)"),
-            ("Liquid Glass", "drop.fill", .systemTeal, settings.liquidGlass, "Only Liquid Glass style icons (the macOS 26 look)"),
-            ("Dark", "moon.fill", .systemIndigo, settings.darkMode, "Only dark mode icons"),
-            ("Official", "checkmark.seal.fill", .systemGreen, settings.officialOnly, "Only apps’ own, unaltered icons"),
-        ]
-        let filterPills = filters.enumerated().map { i, f -> Pill in
-            let pill = Pill(f.0, symbolName: f.1, tint: f.2, isOn: f.3, target: self, action: #selector(filtersChanged(_:)))
-            pill.tag = i + 1
-            pill.toolTip = f.4
-            return pill
-        }
-        let modeTrack = SegmentTrack([smartPill, exactPill])
-        let divider = pillDivider()
-        filterRow.setViews([rowLabel("Search", symbolName: "globe", tint: .systemBlue), modeTrack, divider] + filterPills,
-                           in: .leading)
-        filterRow.orientation = .horizontal
-        filterRow.alignment = .centerY
-        filterRow.spacing = 6
-        filterRow.setCustomSpacing(10, after: modeTrack)
-        filterRow.setCustomSpacing(10, after: divider)
+        modeTrack = SegmentTrack([smartPill, exactPill])
+        filtersButton = Pill("Filters", symbolName: "line.3.horizontal.decrease", tint: .systemBlue, kind: .momentary,
+                             target: self, action: #selector(showFilters(_:)))
+        filtersButton.toolTip = "Filter macOSicons results"
+        colourDots = FolderColour.allCases.map { ColourDot($0, target: self, action: #selector(colourChanged(_:))) }
+        colourDots.first?.isOn = true
+        let colourLabel = NSTextField(labelWithString: "Colour")
+        colourLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        colourLabel.textColor = .secondaryLabelColor
+        colourStack = NSStackView(views: [colourLabel] + colourDots)
+        colourStack.spacing = 2
+        colourStack.setCustomSpacing(6, after: colourLabel)
+        optionsRow.orientation = .horizontal
+        optionsRow.alignment = .centerY
+        optionsRow.spacing = 8
+        updateFiltersTitle()
+
+        let tabRow = NSStackView(views: [tabTrack, NSView(), optionsRow])
+        tabRow.orientation = .horizontal
+        tabRow.alignment = .centerY
+        tabRow.distribution = .fill
+        tabRow.views[1].setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         suggestionRow.orientation = .horizontal
         suggestionRow.alignment = .centerY
         suggestionRow.spacing = 6
-
-        // Colour, for symbol and emoji folders (Finder colours folders by their colour tag).
-        colourPills = FolderColour.allCases.map { c in
-            let pill = Pill(c.name, symbolName: c == .none ? "circle.slash" : "circle.fill", tint: c.color,
-                            isOn: c == colour, target: self, action: #selector(colourChanged(_:)))
-            pill.tag = c.rawValue
-            pill.toolTip = c == .none ? "Keep the folder’s current colour"
-                : "Colour the folder \(c.name.lowercased()) (adds Finder’s \(c.name) tag). Applies to symbols and emoji."
-            return pill
-        }
-        colourRow.setViews([rowLabel("Colour", symbolName: "paintpalette.fill", tint: .systemPink)] + colourPills, in: .leading)
-        colourRow.orientation = .horizontal
-        colourRow.alignment = .centerY
-        colourRow.spacing = 6
 
         // Grid
         let layout = NSCollectionViewFlowLayout()
         layout.itemSize = NSSize(width: 128, height: 150)
         layout.minimumInteritemSpacing = 6
         layout.minimumLineSpacing = 6
-        layout.sectionInset = NSEdgeInsets(top: 4, left: 14, bottom: 14, right: 14)
+        layout.sectionInset = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         collectionView.collectionViewLayout = layout
         collectionView.register(IconItem.self, forItemWithIdentifier: IconItem.id)
         collectionView.register(SectionHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
@@ -1360,7 +1433,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let left = NSStackView(views: [chooseButton, removeButton, keyButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
-        for v in [header, searchField, filterRow, suggestionRow, colourRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
+        for v in [header, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1376,22 +1449,17 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
-            filterRow.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            filterRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            filterRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
-            filterRow.heightAnchor.constraint(equalToConstant: 26),
+            tabRow.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+            tabRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
+            tabRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
+            tabRow.heightAnchor.constraint(equalToConstant: 26),
 
-            suggestionRow.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 8),
+            suggestionRow.topAnchor.constraint(equalTo: tabRow.bottomAnchor, constant: 8),
             suggestionRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             suggestionRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
             suggestionRow.heightAnchor.constraint(equalToConstant: 26),
 
-            colourRow.topAnchor.constraint(equalTo: suggestionRow.bottomAnchor, constant: 8),
-            colourRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            colourRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
-            colourRow.heightAnchor.constraint(equalToConstant: 26),
-
-            gridBackground.topAnchor.constraint(equalTo: colourRow.bottomAnchor, constant: 12),
+            gridBackground.topAnchor.constraint(equalTo: suggestionRow.bottomAnchor, constant: 12),
             gridBackground.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             gridBackground.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
             scroll.topAnchor.constraint(equalTo: gridBackground.topAnchor, constant: 2),
@@ -1412,6 +1480,111 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             right.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
             right.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 12),
         ])
+        showOptions(for: currentTab)
+    }
+
+    // MARK: Tabs
+
+    func showOptions(for tab: Int) {
+        optionsRow.setViews(tab == 1 ? [colourStack] : tab == 2 ? [modeTrack, filtersButton] : [modeTrack], in: .leading)
+    }
+
+    @objc func tabClicked(_ sender: Pill) { selectTab(sender.tag) }
+
+    func selectTab(_ tab: Int) {
+        currentTab = tab
+        UserDefaults.standard.set(tab, forKey: "lastTab")
+        for pill in tabPills { pill.isOn = pill.tag == tab }
+        showOptions(for: tab)
+        collectionView.deselectAll(nil)
+        collectionView.reloadData()
+        updatePreview()
+        updateEmpty()
+        updateApplyButton()
+        if tab == 2 { runSearch(immediately: true) } else { updateLocalStatus() }
+    }
+
+    func updateTabTitles() {
+        tabPills[0].title = "Library \(library.count)"
+        tabPills[1].title = "Symbols & Emoji \(decorations.count)"
+        tabPills[2].title = remote.isEmpty ? "macOSicons" : "macOSicons \(remote.count)"
+    }
+
+    func updateEmpty() {
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
+        switch currentTab {
+        case 0: emptyLabel.stringValue = query.isEmpty ? "Your Mac Icons folder is empty" : "Nothing in your library matches “\(query)”"
+        case 1: emptyLabel.stringValue = decorationsTask != nil ? "Finding symbols and emoji…" : "No symbols or emoji for “\(query)”"
+        default: emptyLabel.stringValue = quotaExhausted ? "macOSicons search allowance used up this month"
+            : cachedKey == .some(nil) ? "Add your macOSicons API key to search online"
+            : query.count < Self.minimumOnlineQueryLength
+            ? "Type at least \(Self.minimumOnlineQueryLength) letters to search macOSicons" : "No macOSicons results for “\(query)”"
+        }
+        emptyLabel.isHidden = !list(currentTab).isEmpty
+    }
+
+    func updateLocalStatus() {
+        switch currentTab {
+        case 0: setStatus("\(library.count) in Mac Icons" + (settings.smart ? "  ·  Smart also finds related names" : ""), busy: false)
+        case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  pick a colour, then double-click to apply", busy: false)
+        default: break
+        }
+    }
+
+    // MARK: Filters menu (macOSicons tab)
+
+    func updateFiltersTitle() {
+        let count = [settings.macOSOnly, settings.liquidGlass, settings.darkMode, settings.officialOnly].filter { $0 }.count
+        filtersButton.title = count == 0 ? "Filters" : "Filters \(count)"
+    }
+
+    @objc func showFilters(_ sender: Pill) {
+        let menu = NSMenu()
+        let items: [(String, String, Bool, Int)] = [
+            ("macOS only (hide iOS icons)", "laptopcomputer", settings.macOSOnly, 1),
+            ("Liquid Glass style", "drop.fill", settings.liquidGlass, 2),
+            ("Dark mode icons", "moon.fill", settings.darkMode, 3),
+            ("Official app icons only", "checkmark.seal.fill", settings.officialOnly, 4),
+        ]
+        for (title, sym, on, tag) in items {
+            let item = menu.addItem(withTitle: title, action: #selector(filterToggled(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            item.tag = tag
+            item.image = symbol(sym, size: 13)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc func filterToggled(_ item: NSMenuItem) {
+        switch item.tag {
+        case 1: settings.macOSOnly.toggle()
+        case 2: settings.liquidGlass.toggle()
+        case 3: settings.darkMode.toggle()
+        case 4: settings.officialOnly.toggle()
+        default: break
+        }
+        settings.save()
+        updateFiltersTitle()
+        runSearch(immediately: true)
+    }
+
+    // MARK: Live preview
+
+    var selectedCandidate: Candidate? {
+        guard let path = collectionView.selectionIndexPaths.first, path.item < candidates(in: path.section).count else { return nil }
+        return candidates(in: path.section)[path.item]
+    }
+
+    /// Show the selected icon in the header, as the folder will look; the folder's own icon otherwise.
+    func updatePreview() {
+        let image = selectedCandidate?.image ?? originalFolderIcon
+        if folderIcon.image !== image {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.15
+                folderIcon.animator().image = image
+            }
+        }
     }
 
     func show() {
@@ -1496,16 +1669,20 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             }
             self.remote = []
             self.reload()
-            guard !query.isEmpty else {
-                self.setStatus("\(self.library.count) icons in your library", busy: false)
-                return
+            // First search: if the library has nothing, open on Symbols & Emoji instead.
+            if self.firstSearch {
+                self.firstSearch = false
+                if self.currentTab == 0 && self.library.isEmpty { self.selectTab(1); return }
             }
+            // macOSicons is only searched while its tab is open, to save the monthly allowance.
+            guard self.currentTab == 2 else { self.updateLocalStatus(); return }
             guard query.count >= Self.minimumOnlineQueryLength else {
-                self.setStatus("\(self.library.count) in your library  ·  type at least \(Self.minimumOnlineQueryLength) letters to search macOSicons", busy: false)
+                self.setStatus("Type at least \(Self.minimumOnlineQueryLength) letters to search macOSicons", busy: false)
                 return
             }
             if self.quotaExhausted {
-                self.setStatus("\(self.library.count) in your library  ·  macOSicons monthly search allowance used up", busy: false)
+                self.updateEmpty()
+                self.setStatus("macOSicons monthly search allowance used up – it resets next month", busy: false)
                 return
             }
             let cacheKey = "\(self.settings.smart)|\(self.settings.filters.joined(separator: "&"))|\(query.lowercased())"
@@ -1513,8 +1690,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 self.show(results: cached)
                 return
             }
+            // Until results arrive (the Keychain may be asking first), say so rather than "no results".
+            self.emptyLabel.stringValue = "Searching macOSicons…"
+            self.setStatus(self.settings.smart ? "Smart-searching macOSicons…" : "Searching macOSicons…", busy: true)
             guard let key = await self.apiKey(), gen == self.generation else {
                 if gen != self.generation { return }
+                self.updateEmpty()
                 self.setStatus("Add your macOSicons API key to search online too", busy: false)
                 return
             }
@@ -1547,8 +1728,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             } catch is QuotaExhausted {
                 self.quotaExhausted = true
                 guard gen == self.generation else { return }
-                self.setStatus("\(self.library.count) in your library  ·  macOSicons monthly search allowance used up – it resets next month",
-                               busy: false)
+                self.updateEmpty()
+                self.setStatus("macOSicons monthly search allowance used up – it resets next month", busy: false)
             } catch {
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.setStatus(error.localizedDescription, busy: false)
@@ -1559,17 +1740,15 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     /// Re-run the library part of the search (e.g. when ideas or icon labels arrive), without going online.
     func refreshLibrary() {
         let query = String(searchField.stringValue.trimmingCharacters(in: .whitespaces).prefix(100))
-        let before = library.count
+
         library = localCandidates(matching: query, smart: settings.smart, related: ideaTerms, picks: libraryPicks)
+
         collectionView.reloadSections(IndexSet(integer: 0))
         updateApplyButton()
-        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty && decorations.isEmpty)
+        updateTabTitles()
+        updateEmpty()
         for candidate in library { loadThumbnail(candidate) }
-        // Keep the count at the start of the status line accurate.
-        let old = "\(before) in your library", new = "\(library.count) in your library"
-        if statusLabel.stringValue.hasPrefix(old) {
-            statusLabel.stringValue = new + statusLabel.stringValue.dropFirst(old.count)
-        }
+        if currentTab == 0 { updateLocalStatus() }
     }
 
     /// Fill the Symbols & Emoji section for the folder name (nil) or a typed search.
@@ -1577,24 +1756,27 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         decorationsTask?.cancel()
         decorationsQuery = .some(query?.lowercased())
         let folder = folders.first
+        defer { if currentTab == 1 { updateEmpty() } }
         decorationsTask = Task { @MainActor in
             let found = await suggestDecorations(for: folder, searchedFor: query)
             guard !Task.isCancelled, self.decorationsQuery == .some(query?.lowercased()) else { return }
             self.decorations = found.map {
                 let c = Candidate(name: $0.displayName, detail: $0.kind == .sym ? "SF Symbol" : "Emoji \($0.value)", source: .decoration($0))
-                c.notes = [$0.kind == .sym ? "SF Symbol, like Finder’s Customise Folder" : "Emoji, like Finder’s Customise Folder",
-                           "Pick a colour in the Colour row"]
+                c.notes = [$0.kind == .sym ? "SF Symbol “\($0.value)”" : "Emoji \($0.value)",
+                           "Choose a colour at the top right, then apply"]
                 return c
             }
+            self.decorationsTask = nil
             self.collectionView.reloadSections(IndexSet(integer: 1))
-            self.emptyLabel.isHidden = !(self.library.isEmpty && self.remote.isEmpty && self.decorations.isEmpty)
+            self.updateTabTitles()
+            self.updateEmpty()
             for c in self.decorations { self.loadThumbnail(c) }
         }
     }
 
-    @objc func colourChanged(_ sender: Pill) {
-        colour = FolderColour(rawValue: sender.tag) ?? .none
-        for pill in colourPills { pill.isOn = pill.tag == colour.rawValue }
+    @objc func colourChanged(_ sender: ColourDot) {
+        colour = sender.colour
+        for dot in colourDots { dot.isOn = dot.colour == colour }
         // Redraw the symbol and emoji previews in the new colour.
         let selected = collectionView.selectionIndexPaths
         for c in decorations { c.image = nil; c.loading = false }
@@ -1623,7 +1805,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func show(results: RemoteResults) {
         remote = results.candidates
         reload(onlyRemote: true)
-        var status = "\(library.count) in your library  ·  \(results.candidates.count)"
+        var status = "\(results.candidates.count)"
         if let total = results.total, total > results.candidates.count { status += " of \(total)" }
         status += " on macOSicons"
         if results.smartFellBack { status += "  ·  smart search unavailable, matched names only" }
@@ -1638,9 +1820,9 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             collectionView.reloadData()
         }
         updateApplyButton()
-        let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
-        emptyLabel.stringValue = query.isEmpty ? "Your Mac Icons folder is empty" : "No icons match “\(query)”"
-        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty && decorations.isEmpty)
+        updatePreview()
+        updateTabTitles()
+        updateEmpty()
         for candidate in library + decorations + remote { loadThumbnail(candidate) }
     }
 
@@ -1672,6 +1854,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                     item.setImage(candidate.image, animated: true)
                 }
             }
+            if self.selectedCandidate === candidate { self.updatePreview() }
         }
     }
 
@@ -1690,6 +1873,9 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         item.titleLabel.stringValue = candidate.name
         item.detailLabel.stringValue = candidate.detail
         item.detailLabel.isHidden = candidate.detail.isEmpty
+        item.view.setAccessibilityElement(true)
+        item.view.setAccessibilityRole(.button)
+        item.view.setAccessibilityLabel(candidate.detail.isEmpty ? candidate.name : "\(candidate.name), \(candidate.detail)")
         item.view.toolTip = ([candidate.name] + candidate.notes + (candidate.notes.isEmpty && !candidate.detail.isEmpty ? [candidate.detail] : []))
             .joined(separator: "\n")
         return item
@@ -1706,11 +1892,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     func collectionView(_ cv: NSCollectionView, layout: NSCollectionViewLayout,
                         referenceSizeForHeaderInSection section: Int) -> NSSize {
-        candidates(in: section).isEmpty ? .zero : NSSize(width: cv.bounds.width, height: 34)
+        .zero   // the tabs say what's shown
     }
 
-    func collectionView(_ cv: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { updateApplyButton() }
-    func collectionView(_ cv: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { updateApplyButton() }
+    func collectionView(_ cv: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { updateApplyButton(); updatePreview() }
+    func collectionView(_ cv: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { updateApplyButton(); updatePreview() }
 
     func updateApplyButton() { applyButton.isEnabled = !collectionView.selectionIndexPaths.isEmpty }
 
@@ -1719,18 +1905,6 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         settings.smart = sender === smartPill
         smartPill.isOn = settings.smart
         exactPill.isOn = !settings.smart
-        settings.save()
-        runSearch(immediately: true)
-    }
-
-    @objc func filtersChanged(_ sender: Pill) {
-        switch sender.tag {
-        case 1: settings.macOSOnly = sender.isOn
-        case 2: settings.liquidGlass = sender.isOn
-        case 3: settings.darkMode = sender.isOn
-        case 4: settings.officialOnly = sender.isOn
-        default: break
-        }
         settings.save()
         runSearch(immediately: true)
     }
