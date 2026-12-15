@@ -1,30 +1,25 @@
 # Folder Icon Picker
 
-A quick way to change folder icons on a Mac. Right-click a folder in Finder, choose **Quick Actions → Set Folder Icon…**, and pick one.
+Change folder icons from Finder. Right-click a folder, choose **Quick Actions → Set Folder Icon…** and pick an icon.
 
 ![Folder Icon Picker](docs/screenshot.png)
 
-## What it does
+## Features
 
-There's one search box and three tabs:
+- **Library** shows icons from *iCloud Drive/Mac Icons* or another folder set in Settings.
+- **Symbols & Emoji** puts an SF Symbol or emoji on a standard folder, the same as Finder's Customise Folder.
+- **macOSicons** searches [macosicons.com](https://macosicons.com) and saves any icon you use to your library.
+- **Ideas** uses Apple Intelligence on your Mac to suggest other things to search for related to the folder name or search text.
+- **Smart** search also finds related icons, so "car" finds "BMW". **Exact** matches names only.
+- **Tag** sets a Finder colour tag and colours symbol and emoji folders. It shows the folder's current tag and only changes it if you pick a different colour.
 
-- **Library** – your own icons, kept in *iCloud Drive/Mac Icons* (you can change the folder in settings).
-- **Symbols & Emoji** – an SF Symbol or emoji on a plain folder, like Finder's Customise Folder.
-- **macOSicons** – searches [macosicons.com](https://macosicons.com). Anything you use is saved to your library.
+Click an icon to preview it on the folder, then double-click or press Return to apply it. **Choose File…** uses any image and **Remove Icon** restores the standard folder. Several folders can be changed at once.
 
-**Ideas** suggests other things to search for, based on the folder name or what you've typed. It uses Apple Intelligence on your Mac.
-
-**Smart** search finds related icons as well as exact name matches – "car" finds "BMW", for example. Switch to **Exact** if you only want name matches.
-
-**Tag** sets a Finder colour tag. It starts on whatever tag the folder already has and only changes if you click a dot. Symbol and emoji folders take on the tag's colour.
-
-Click an icon to preview it, then double-click or press Return to apply it. **Choose File…** lets you use any image, and **Remove Icon** puts the standard folder back. You can do several folders at once.
-
-The cog menu has your API key, the library folder setting and About.
+The Settings menu (cog icon) has the API key, library folder and About.
 
 ## Requirements
 
-- macOS 13 or later. Ideas and Smart library search need macOS 26 with Apple Intelligence; everything else works without it.
+- macOS 13 or later. Ideas and Smart library search need macOS 26 with Apple Intelligence.
 - Xcode Command Line Tools (`xcode-select --install`)
 - For online search, a free [macOSicons](https://macosicons.com) account and API key
 
@@ -37,9 +32,9 @@ brew install steve-hodgkiss/tap/folder-icon-picker
 folder-icon-picker setup
 ```
 
-`setup` adds the app to `~/Applications` and the Quick Action to Finder. You only need to run it once; `brew upgrade` handles updates.
+`setup` adds the app to `~/Applications` and the Quick Action to Finder. Run it once and use `brew upgrade` for updates.
 
-Or from source:
+From source:
 
 ```bash
 git clone https://github.com/steve-hodgkiss/folder-icon-picker.git
@@ -47,15 +42,15 @@ cd folder-icon-picker
 ./install.sh
 ```
 
-The app is built on your Mac, so there's no Gatekeeper warning, and you don't need an admin password. If the Quick Action doesn't appear, relaunch Finder (Option-right-click it in the Dock).
+The app is built on your Mac, so there's no Gatekeeper warning or admin password. If the Quick Action is missing, relaunch Finder by Option-right-clicking it in the Dock.
 
 ### API key
 
-Open the cog menu, choose **macOSicons API Key…** and paste in the key from your macosicons.com account. It's kept in your login Keychain.
+Choose **macOSicons API Key…** from the Settings menu and paste the key from your macosicons.com account. The key is stored in your login Keychain.
 
-After an update, macOS may ask for your Mac login password so the app can read the key. Click **Always Allow**. This happens because the app is signed on your own Mac, so each build looks new to the Keychain.
+After an update macOS may ask for your Mac login password to read the key. Click **Always Allow**. Each build is signed locally, so the Keychain treats it as a new app.
 
-The free plan has a monthly limit, so the app only searches online while the macOSicons tab is open, waits until you stop typing, and doesn't repeat searches.
+To save your monthly allowance, online searches only run on the macOSicons tab, after you stop typing, and aren't repeated.
 
 ## Command line
 
@@ -70,17 +65,17 @@ folder-icon-picker --suggest <folder> [search]            # show ideas, symbols 
 
 ## How symbols and emoji are stored
 
-macOS 26 keeps them in an extended attribute on the folder (`com.apple.icon.folder#S`, e.g. `{"sym":"car.fill"}`), and the colour comes from the folder's colour tag. Apple hasn't documented this, so a future macOS update could break it. Older Macs just show a plain folder.
+macOS 26 stores them in an extended attribute on the folder (`com.apple.icon.folder#S`, e.g. `{"sym":"car.fill"}`). The colour comes from the folder's colour tag. This isn't documented by Apple and may change in a future macOS. Older Macs show a standard folder.
 
-If your tags look grey when they shouldn't, check the colours in **Finder → Settings → Tags** – iCloud resets tag colours to match them.
+If tags show as grey, check their colours in **Finder → Settings → Tags**. iCloud resets tag colours to match these settings.
 
 ## Security
 
 - No admin rights, no background process, hardened runtime.
 - The API key stays in the Keychain and is only sent to `api.macosicons.com`.
 - Downloads are https only, size-limited, and checked to be real images before they're saved.
-- Files are only written inside your library folder, and system folders and app bundles are refused.
-- Apple Intelligence suggestions are only ever used as search text, and checked against real symbol names, emoji and file names.
+- Files are only written to your library folder. System folders and app bundles are refused.
+- Apple Intelligence suggestions are only used as search text and are checked against real symbol names, emoji and file names.
 
 ## Uninstall
 
