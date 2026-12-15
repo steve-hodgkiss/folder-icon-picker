@@ -31,6 +31,7 @@ var isCustomLibrary: Bool { iconsDir.standardizedFileURL != defaultIconsDir.stan
 let imageExtensions: Set<String> = ["icns", "png", "jpg", "jpeg", "ico", "heic", "tif", "tiff", "gif", "webp"]
 let searchEndpoint = URL(string: "https://api.macosicons.com/api/v1/search")!
 let usageEndpoint = URL(string: "https://api.macosicons.com/api/v1/usage")!
+let generateEndpoint = URL(string: "https://api.macosicons.com/api/v1/editor/generate")!
 
 /// Safety limits for anything that comes from the internet or disk.
 enum Limits {
@@ -89,10 +90,22 @@ let network: URLSession = {
     return URLSession(configuration: config, delegate: RedirectGuard(), delegateQueue: nil)
 }()
 
+/// AI generation can take a minute or two, so it gets longer timeouts.
+let slowNetwork: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 180
+    config.timeoutIntervalForResource = 240
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.urlCache = nil
+    config.tlsMinimumSupportedProtocolVersion = .TLSv12
+    return URLSession(configuration: config, delegate: RedirectGuard(), delegateQueue: nil)
+}()
+
 /// Download with a hard size cap, so a bad or huge response can't exhaust memory.
-func fetch(_ request: URLRequest, maxBytes: Int) async throws -> (Data, Int) {
+func fetch(_ request: URLRequest, maxBytes: Int, session: URLSession = network) async throws -> (Data, Int) {
     guard let url = request.url, isSafeRemoteURL(url) else { throw AppError("Blocked an unsafe web address.") }
-    let (bytes, response) = try await network.bytes(for: request)
+    let (bytes, response) = try await session.bytes(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if response.expectedContentLength > Int64(maxBytes) { throw AppError("The download was too large.") }
     var data = Data()
@@ -847,6 +860,8 @@ struct QuotaExhausted: Error {}
 struct SearchUsage {
     var used: Int, limit: Int, remaining: Int
     let resetsAt: Date?
+    /// AI generation, counted per image.
+    var generateRemaining: Int?, generateLimit: Int?
     var resetText: String {
         guard let resetsAt else { return "next month" }
         let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("d MMM")
@@ -860,7 +875,7 @@ func searchUsage(apiKey: String) async -> SearchUsage? {
     request.setValue("FolderIconPicker/1.2", forHTTPHeaderField: "User-Agent")
     guard let (data, status) = try? await fetch(request, maxBytes: 100_000), (200..<300).contains(status) else { return nil }
     struct Counts: Decodable { let used: Int?; let limit: Int?; let remaining: Int? }
-    struct Endpoints: Decodable { let search: Counts? }
+    struct Endpoints: Decodable { let search: Counts?; let generate: Counts? }
     struct Period: Decodable { let resetsAt: String? }
     struct Response: Decodable { let endpoints: Endpoints?; let period: Period? }
     guard let r = try? JSONDecoder().decode(Response.self, from: data), let c = r.endpoints?.search,
@@ -869,7 +884,36 @@ func searchUsage(apiKey: String) async -> SearchUsage? {
     let remaining = max(0, c.remaining ?? (limit - used))
     let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let resets = r.period?.resetsAt.flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
-    return SearchUsage(used: used, limit: limit, remaining: remaining, resetsAt: resets)
+    let g = r.endpoints?.generate
+    return SearchUsage(used: used, limit: limit, remaining: remaining, resetsAt: resets,
+                       generateRemaining: g.flatMap { c in c.remaining ?? c.limit.map { $0 - (c.used ?? 0) } }.map { max(0, $0) },
+                       generateLimit: g?.limit)
+}
+
+struct QuotaUsedUp: Error {}
+
+/// Ask macOSicons' AI to generate folder icons. Returns the image addresses (public https only).
+func generateFolderIcons(prompt: String, count: Int, apiKey: String) async throws -> [URL] {
+    var request = URLRequest(url: generateEndpoint)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+    request.setValue("FolderIconPicker/1.2", forHTTPHeaderField: "User-Agent")
+    let body: [String: Any] = ["prompt": String(prompt.prefix(300)), "count": min(max(count, 1), 4),
+                               "shape": "folder", "masked": true, "matting": true, "crop": true]
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+    let (data, status) = try await fetch(request, maxBytes: 200_000, session: slowNetwork)
+    guard (200..<300).contains(status) else {
+        if status == 401 || status == 403 { throw AppError("macOSicons rejected the API key – update it in the settings menu.") }
+        if status == 402 || status == 429 { throw QuotaUsedUp() }
+        throw AppError("macOSicons couldn’t generate icons (HTTP \(status)).")   // don't echo server text
+    }
+    struct Image: Decodable { let imageUrl: String? }
+    struct Response: Decodable { let ok: Bool?; let images: [Image]? }
+    let r = try? JSONDecoder().decode(Response.self, from: data)
+    let urls = (r?.images ?? []).prefix(4).compactMap { $0.imageUrl.flatMap(URL.init(string:)) }.filter(isSafeRemoteURL)
+    guard !urls.isEmpty else { throw AppError("macOSicons didn’t return any icons.") }
+    return urls
 }
 
 struct RemoteResults {
@@ -1542,6 +1586,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var tagHolder: NSView!
     var tagStack: NSStackView!
     var filtersButton: Pill!
+    var generateButton: Pill!
+    var generating = false
     var firstSearch = true
     /// The folder icon in the header, which previews the selected icon.
     let folderIcon = NSImageView()
@@ -1655,6 +1701,9 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         filtersButton = Pill("Filters", symbolName: "line.3.horizontal.decrease", tint: .systemBlue, kind: .momentary,
                              target: self, action: #selector(showFilters(_:)))
         filtersButton.toolTip = "Filter macOSicons results"
+        generateButton = Pill("Generate", symbolName: "wand.and.stars", tint: .systemPurple, kind: .momentary,
+                              target: self, action: #selector(generateClicked(_:)))
+        generateButton.toolTip = "Create new folder icons with macOSicons’ AI (uses your AI allowance)"
         tagHolder = makeTagRow()
         optionsRow.orientation = .horizontal
         optionsRow.alignment = .centerY
@@ -1802,7 +1851,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     // MARK: Tabs
 
     func showOptions(for tab: Int) {
-        optionsRow.setViews(tab == 1 ? [] : tab == 2 ? [modeTrack, filtersButton] : [modeTrack], in: .leading)
+        optionsRow.setViews(tab == 1 ? [] : tab == 2 ? [modeTrack, filtersButton, generateButton] : [modeTrack], in: .leading)
     }
 
     @objc func tabClicked(_ sender: Pill) { selectTab(sender.tag) }
@@ -1845,6 +1894,99 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         case 0: setStatus("\(library.count) in \(iconsDir.lastPathComponent)" + (settings.smart ? "  ·  Smart also finds related names" : ""), busy: false)
         case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  double-click to apply", busy: false)
         default: break
+        }
+    }
+
+    // MARK: AI generation (macOSicons tab)
+
+    @objc func generateClicked(_ sender: Pill) {
+        guard !generating else { return }
+        Task { @MainActor in
+            self.setStatus("Checking your macOSicons allowance…", busy: true)
+            guard let key = await self.apiKey() else {
+                self.setStatus("Add your macOSicons API key in the settings menu to generate icons", busy: false); return
+            }
+            // Always re-check: generation is the costly part, so the numbers shown must be current.
+            if let fresh = await searchUsage(apiKey: key) { self.usage = fresh; self.usageChecked = true }
+            self.setStatus("", busy: false)
+            let left = self.usage?.generateRemaining
+            if left == 0 {
+                self.setStatus("No AI generations left this month – they reset on \(self.usage?.resetText ?? "the 1st")", busy: false)
+                return
+            }
+            let subject = self.searchField.stringValue.trimmingCharacters(in: .whitespaces)
+            let defaultPrompt = (subject.isEmpty ? (self.folders.first?.lastPathComponent ?? "") : subject)
+            guard let (prompt, count) = self.askGenerateSettings(defaultPrompt: defaultPrompt, left: left) else { return }
+            self.runGeneration(prompt: prompt, count: count, key: key)
+        }
+    }
+
+    /// The prompt and how many to make, with the cost made clear. nil if cancelled.
+    func askGenerateSettings(defaultPrompt: String, left: Int?) -> (String, Int)? {
+        let alert = NSAlert()
+        alert.messageText = "Generate folder icons with AI"
+        var info = "macOSicons will draw new folder icons from your description. Each icon uses one AI generation"
+        if let left, let limit = usage?.generateLimit {
+            info += ": you have \(left) of \(limit) left until \(usage?.resetText ?? "next month")."
+        } else { info += " from your monthly allowance." }
+        alert.informativeText = info + " New icons are saved to your library."
+        let field = NSTextField(string: defaultPrompt)
+        field.placeholderString = "Describe the icon, e.g. a dumbbell"
+        let countPopup = NSPopUpButton()
+        let maxCount = min(4, left ?? 4)
+        for n in 1...max(1, maxCount) { countPopup.addItem(withTitle: n == 1 ? "1 icon" : "\(n) icons") }
+        countPopup.selectItem(at: min(1, maxCount - 1))
+        let countLabel = NSTextField(labelWithString: "Make:")
+        let row = NSStackView(views: [countLabel, countPopup])
+        let stack = NSStackView(views: [field, row])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
+        field.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Generate")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let prompt = cleanText(field.stringValue, max: 300), !prompt.isEmpty else { return nil }
+        return (prompt, countPopup.indexOfSelectedItem + 1)
+    }
+
+    func runGeneration(prompt: String, count: Int, key: String) {
+        generating = true
+        setStatus(count == 1 ? "Generating an icon for “\(prompt)”… this can take a minute"
+                             : "Generating \(count) icons for “\(prompt)”… this can take a minute", busy: true)
+        Task { @MainActor in
+            defer { self.generating = false }
+            do {
+                let urls = try await generateFolderIcons(prompt: prompt, count: count, apiKey: key)
+                if var u = self.usage, let r = u.generateRemaining { u.generateRemaining = max(0, r - urls.count); self.usage = u }
+                var made: [Candidate] = []
+                for (i, url) in urls.enumerated() {
+                    self.setStatus("Saving generated icon \(i + 1) of \(urls.count)…", busy: true)
+                    let (data, status) = try await fetch(URLRequest(url: url), maxBytes: Limits.iconBytes)
+                    guard (200..<300).contains(status), let kind = imageKind(of: data), safeImage(from: data) != nil else { continue }
+                    let name = "Folder " + prompt.prefix(40).capitalized
+                    let saved = try saveToLibrary(data, name: name, kind: kind)
+                    made.append(Candidate(name: saved.deletingPathExtension().lastPathComponent,
+                                          detail: "Generated  ·  in your library", source: .local(saved)))
+                }
+                guard !made.isEmpty else { throw AppError("The generated icons couldn’t be downloaded.") }
+                self.remote = made + self.remote
+                self.reload(onlyRemote: true)
+                if let first = made.first, let i = self.remote.firstIndex(where: { $0 === first }) {
+                    self.collectionView.selectionIndexPaths = [IndexPath(item: i, section: Self.remoteSection)]
+                    self.updatePreview(); self.updateApplyButton()
+                }
+                var status = made.count == 1 ? "Generated 1 icon and saved it to your library" : "Generated \(made.count) icons and saved them to your library"
+                if let left = self.usage?.generateRemaining { status += "  ·  \(left) AI generations left" }
+                self.setStatus(status, busy: false)
+            } catch is QuotaUsedUp {
+                if var u = self.usage { u.generateRemaining = 0; self.usage = u }
+                self.setStatus("No AI generations left this month – they reset on \(self.usage?.resetText ?? "the 1st")", busy: false)
+            } catch {
+                self.setStatus(error.localizedDescription, busy: false)
+            }
         }
     }
 
