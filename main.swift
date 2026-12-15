@@ -174,8 +174,32 @@ func validFolders(_ paths: [String]) -> [URL] {
 }
 
 @discardableResult
+/// macOS stretches a non-square icon to fill a square, so centre it on a square canvas first,
+/// keeping its proportions (e.g. 1000×815 folder images from macOSicons' AI generator).
+func squared(_ image: NSImage) -> NSImage {
+    let px = image.representations.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) }
+        .max { $0.width * $0.height < $1.width * $1.height } ?? image.size
+    let w = px.width > 0 ? px.width : image.size.width, h = px.height > 0 ? px.height : image.size.height
+    guard w > 0, h > 0, abs(w - h) > 1 else { return image }
+    let side = Int(min(max(w, h), 1024))
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                     bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+    let k = CGFloat(side) / max(w, h)
+    let rect = NSRect(x: (CGFloat(side) - w * k) / 2, y: (CGFloat(side) - h * k) / 2, width: w * k, height: h * k)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSGraphicsContext.current?.imageInterpolation = .high
+    image.draw(in: rect)
+    NSGraphicsContext.restoreGraphicsState()
+    let result = NSImage(size: NSSize(width: side, height: side))
+    result.addRepresentation(rep)
+    return result
+}
+
 func setIcon(_ image: NSImage?, on folders: [URL]) -> [String] {
     var failures: [String] = []
+    let image = image.map(squared)
     for folder in folders {
         clearDecoration(on: folder)   // an image icon (or removing the icon) replaces any symbol or emoji
         if NSWorkspace.shared.setIcon(image, forFile: folder.path, options: []) {

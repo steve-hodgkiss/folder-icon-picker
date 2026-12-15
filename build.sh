@@ -8,7 +8,7 @@ OUT="${1:-build}"
 VERSION="$(<VERSION)"
 # Build and sign in a temporary folder: iCloud Drive keeps adding file metadata
 # that codesign rejects, so the finished app is copied to $OUT afterwards.
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${FIP_BUILD_TMP:-${TMPDIR:-/tmp}}/fip-build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/Folder Icon Picker.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
