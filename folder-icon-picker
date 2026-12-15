@@ -1,8 +1,9 @@
 #!/bin/zsh
 # folder-icon-picker – helper for Folder Icon Picker
 #
-#   folder-icon-picker setup            add the app to ~/Applications and the Quick Action to Finder
-#   folder-icon-picker setup --copy APP same, copying APP instead of linking (used by install.sh)
+#   folder-icon-picker setup            copy the app to ~/Applications and add the Quick Action to Finder
+#                                       (run again after each upgrade)
+#   folder-icon-picker setup --copy APP same, copying APP (used by install.sh)
 #   folder-icon-picker unsetup          remove them again (keeps your icons and API key)
 #   folder-icon-picker <folder>...      open the picker for these folders
 #   folder-icon-picker --apply <image> | --symbol <name> | --emoji <emoji> [--colour <c>] <folder>... | --remove | --suggest
@@ -17,16 +18,16 @@ LINKED_APP="$HOME/Applications/Folder Icon Picker.app"
 WORKFLOW_NAME="Set Folder Icon.workflow"
 SERVICE_KEY='"(null) - Set Folder Icon… - runWorkflowAsService"'
 
-usage() { sed -n '4,8p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '4,9p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 setup() {
-  local source="$SHARE/Folder Icon Picker.app" copy=0
-  if [[ ${1:-} == --copy ]]; then copy=1; source="${2:?--copy needs an app path}"; fi
+  local source="$SHARE/Folder Icon Picker.app"
+  if [[ ${1:-} == --copy ]]; then source="${2:?--copy needs an app path}"; fi
   [[ -d $source ]] || { echo "App not found at $source – build it first." >&2; exit 1; }
   [[ -d "$SHARE/$WORKFLOW_NAME" ]] || { echo "Quick Action not found in $SHARE." >&2; exit 1; }
 
   mkdir -p "$HOME/Applications" "$HOME/Library/Services"
-  # Only replace our own app or link, never anything else at that path.
+  # Only replace our own app (or the link older versions made), never anything else at that path.
   if [[ -e $LINKED_APP || -L $LINKED_APP ]]; then
     if [[ -L $LINKED_APP ]] || [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$LINKED_APP/Contents/Info.plist" 2>/dev/null)" == local.folder-icon-picker ]]; then
       rm -rf "$LINKED_APP"
@@ -34,8 +35,9 @@ setup() {
       echo "Something else is already at $LINKED_APP – not replacing it." >&2; exit 1
     fi
   fi
-  if (( copy )); then cp -R "$source" "$LINKED_APP"; else ln -s "$source" "$LINKED_APP"; fi
-  echo "App:          $LINKED_APP"
+  # A real copy, not a link, so Spotlight and Launchpad list it.
+  ditto "$source" "$LINKED_APP"
+  echo "App:          $LINKED_APP (version $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$LINKED_APP/Contents/Info.plist" 2>/dev/null))"
 
   rm -rf "$HOME/Library/Services/$WORKFLOW_NAME"
   cp -R "$SHARE/$WORKFLOW_NAME" "$HOME/Library/Services/"
@@ -53,7 +55,7 @@ unsetup() {
   fi
   rm -rf "$HOME/Library/Services/$WORKFLOW_NAME"
   /System/Library/CoreServices/pbs -update 2>/dev/null || true
-  echo "Removed the app link and Quick Action. Your Mac Icons folder and API key were left alone."
+  echo "Removed the app and Quick Action. Your Mac Icons folder and API key were left alone."
   echo "To delete the API key: security delete-generic-password -s FolderIconPicker -a macosicons-api-key"
 }
 

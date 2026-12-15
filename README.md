@@ -32,7 +32,11 @@ brew install steve-hodgkiss/tap/folder-icon-picker
 folder-icon-picker setup
 ```
 
-`setup` adds the app to `~/Applications` and the Quick Action to Finder. Run it once and use `brew upgrade` for updates.
+`setup` copies the app to `~/Applications` and adds the Quick Action to Finder. To update:
+
+```bash
+brew upgrade folder-icon-picker && folder-icon-picker setup
+```
 
 From source:
 
