@@ -1390,6 +1390,45 @@ final class TagBadge: NSView {
     }
 }
 
+/// A small meter for one monthly allowance: a label, a bar of what's left, and "left/limit".
+/// Green while more than half is left, orange below half, red below a fifth.
+final class UsageBar: NSView {
+    let title: String
+    var remaining = 0 { didSet { needsDisplay = true } }
+    var limit = 0 { didSet { needsDisplay = true } }
+    private let barWidth: CGFloat = 64
+    init(_ title: String) { self.title = title; super.init(frame: .zero); setAccessibilityElement(true); setAccessibilityRole(.levelIndicator) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var fraction: CGFloat { limit > 0 ? CGFloat(min(max(remaining, 0), limit)) / CGFloat(limit) : 0 }
+    var colour: NSColor { fraction > 0.5 ? .systemGreen : fraction > 0.2 ? .systemOrange : .systemRed }
+    private var attrs: [NSAttributedString.Key: Any] { [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor] }
+    private var countText: String { "\(remaining)/\(limit)" }
+    override var intrinsicContentSize: NSSize {
+        let t = (title as NSString).size(withAttributes: attrs).width
+        let c = ("000/000" as NSString).size(withAttributes: attrs).width   // fixed width, so it doesn't jiggle
+        return NSSize(width: ceil(t + 6 + barWidth + 6 + c), height: 16)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let titleSize = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: NSPoint(x: 0, y: (bounds.height - titleSize.height) / 2), withAttributes: attrs)
+        let track = NSRect(x: ceil(titleSize.width) + 6, y: bounds.midY - 3, width: barWidth, height: 6)
+        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3).fill()
+        if fraction > 0 {
+            var fill = track; fill.size.width = max(6, track.width * fraction)
+            colour.setFill()
+            NSBezierPath(roundedRect: fill, xRadius: 3, yRadius: 3).fill()
+        }
+        var countAttrs = attrs
+        countAttrs[.foregroundColor] = fraction <= 0.2 ? colour : NSColor.secondaryLabelColor
+        countAttrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        let cs = (countText as NSString).size(withAttributes: countAttrs)
+        (countText as NSString).draw(at: NSPoint(x: track.maxX + 6, y: (bounds.height - cs.height) / 2), withAttributes: countAttrs)
+        setAccessibilityLabel("\(title): \(remaining) of \(limit) left")
+    }
+}
+
 /// Thin vertical divider between groups of pills.
 func pillDivider() -> NSView {
     let box = NSBox()
@@ -1549,9 +1588,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     /// Set once macOSicons says the monthly allowance is used up.
     var quotaExhausted = false
     /// Searches left this month, checked once per window (the check itself is free).
-    var usage: SearchUsage?
+    var usage: SearchUsage? { didSet { updateUsageMeter() } }
+    let searchesBar = UsageBar("Searches")
+    let generationsBar = UsageBar("AI icons")
+    var usageMeter: NSStackView!
     var usageChecked = false
-    var quotaMessage: String { "macOSicons searches used up this month – they reset on \(usage?.resetText ?? "the 1st")" }
+    var quotaMessage: String { "No searches left – they reset on \(usage?.resetText ?? "the 1st")" }
     /// The Apple Intelligence ideas currently showing, and what they were made for.
     var ideasTask: Task<Void, Never>?
     var ideasGeneration = 0
@@ -1790,7 +1832,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let left = NSStackView(views: [settingsButton, chooseButton, removeButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
-        for v in [header, tagHolder, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
+        usageMeter = NSStackView(views: [searchesBar, generationsBar])
+        usageMeter.spacing = 16
+        usageMeter.isHidden = true
+        for v in [header, tagHolder, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, usageMeter, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1836,7 +1881,9 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
             status.topAnchor.constraint(equalTo: gridBackground.bottomAnchor, constant: 8),
             status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad + 4),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: usageMeter.leadingAnchor, constant: -12),
+            usageMeter.centerYAnchor.constraint(equalTo: status.centerYAnchor),
+            usageMeter.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad - 4),
 
             left.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 10),
             left.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
@@ -1862,12 +1909,27 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         for pill in tabPills { pill.isOn = pill.tag == tab }
         tabTrack.moveIndicator(animated: true)
         showOptions(for: tab)
+        updateUsageMeter()
         collectionView.deselectAll(nil)
         collectionView.reloadData()
         updatePreview()
         updateEmpty()
         updateApplyButton()
         if tab == 2 { runSearch(immediately: true) } else { updateLocalStatus() }
+    }
+
+    /// The allowance bars show on the macOSicons tab once the numbers are known.
+    func updateUsageMeter() {
+        guard let usageMeter else { return }
+        guard let usage, currentTab == 2 else { usageMeter.isHidden = true; return }
+        searchesBar.limit = usage.limit; searchesBar.remaining = usage.remaining
+        searchesBar.toolTip = "\(usage.remaining) of \(usage.limit) macOSicons searches left this month · resets \(usage.resetText)"
+        if let left = usage.generateRemaining, let limit = usage.generateLimit {
+            generationsBar.isHidden = false
+            generationsBar.limit = limit; generationsBar.remaining = left
+            generationsBar.toolTip = "\(left) of \(limit) AI-generated icons left this month · resets \(usage.resetText)"
+        } else { generationsBar.isHidden = true }
+        usageMeter.isHidden = false
     }
 
     func updateTabTitles() {
@@ -1911,7 +1973,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             self.setStatus("", busy: false)
             let left = self.usage?.generateRemaining
             if left == 0 {
-                self.setStatus("No AI generations left this month – they reset on \(self.usage?.resetText ?? "the 1st")", busy: false)
+                self.setStatus("No AI icons left – they reset on \(self.usage?.resetText ?? "the 1st")", busy: false)
                 return
             }
             let subject = self.searchField.stringValue.trimmingCharacters(in: .whitespaces)
@@ -1978,12 +2040,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                     self.collectionView.selectionIndexPaths = [IndexPath(item: i, section: Self.remoteSection)]
                     self.updatePreview(); self.updateApplyButton()
                 }
-                var status = made.count == 1 ? "Generated 1 icon and saved it to your library" : "Generated \(made.count) icons and saved them to your library"
-                if let left = self.usage?.generateRemaining { status += "  ·  \(left) AI generations left" }
+                let status = made.count == 1 ? "Generated 1 icon and saved it to your library" : "Generated \(made.count) icons and saved them to your library"
                 self.setStatus(status, busy: false)
             } catch is QuotaUsedUp {
                 if var u = self.usage { u.generateRemaining = 0; self.usage = u }
-                self.setStatus("No AI generations left this month – they reset on \(self.usage?.resetText ?? "the 1st")", busy: false)
+                self.setStatus("No AI icons left – they reset on \(self.usage?.resetText ?? "the 1st")", busy: false)
             } catch {
                 self.setStatus(error.localizedDescription, busy: false)
             }
@@ -2363,7 +2424,6 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         status += " on macOSicons"
         if results.smartFellBack { status += "  ·  smart search unavailable, matched names only" }
         if results.candidates.isEmpty && !settings.filters.isEmpty { status += "  ·  try turning off some filters" }
-        if let usage { status += "  ·  \(usage.remaining) of \(usage.limit) searches left until \(usage.resetText)" }
         setStatus(status, busy: false)
     }
 
