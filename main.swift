@@ -1016,7 +1016,8 @@ final class ColourDot: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 22).isActive = true
         heightAnchor.constraint(equalToConstant: 22).isActive = true
-        toolTip = colour == .none ? "No tag (keep the folder’s current colour)" : "\(colour.tagName) tag"
+        toolTip = colour == .none ? "No tag (leave the folder’s tags as they are)"
+            : "\(colour.tagName) tag – also colours symbol and emoji folders"
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
         setAccessibilityLabel(colour == .none ? "No tag" : "\(colour.tagName) tag")
@@ -1354,6 +1355,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         titles.spacing = 1
         let header = NSStackView(views: [folderIcon, titles])
         header.spacing = 12
+        titles.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // Search
         searchField.placeholderString = "Search your library, symbols & emoji, and macOSicons"
@@ -1478,7 +1480,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let left = NSStackView(views: [settingsButton, chooseButton, removeButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
-        for v in [header, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
+        for v in [header, colourStack, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1488,7 +1490,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             folderIcon.heightAnchor.constraint(equalToConstant: 48),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: colourStack.leadingAnchor, constant: -16),
+            // The Tag picker sits in the header so it's there on every tab.
+            colourStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            colourStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
             searchField.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
@@ -1531,7 +1536,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     // MARK: Tabs
 
     func showOptions(for tab: Int) {
-        optionsRow.setViews(tab == 1 ? [colourStack] : tab == 2 ? [modeTrack, filtersButton] : [modeTrack], in: .leading)
+        optionsRow.setViews(tab == 1 ? [] : tab == 2 ? [modeTrack, filtersButton] : [modeTrack], in: .leading)
     }
 
     @objc func tabClicked(_ sender: Pill) { selectTab(sender.tag) }
@@ -1808,7 +1813,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             self.decorations = found.map {
                 let c = Candidate(name: $0.displayName, detail: $0.kind == .sym ? "SF Symbol" : "Emoji \($0.value)", source: .decoration($0))
                 c.notes = [$0.kind == .sym ? "SF Symbol “\($0.value)”" : "Emoji \($0.value)",
-                           "Choose a tag colour at the top right, then apply"]
+                           "Choose a tag at the top right to colour it"]
                 return c
             }
             self.decorationsTask = nil
@@ -2040,7 +2045,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     }
 
     func apply(_ image: NSImage) throws {
-        let failures = setIcon(image, on: folders)
+        var failures = setIcon(image, on: folders)
+        // The tag goes on whatever the icon is; an image icon keeps its own look.
+        if colour != .none {
+            for folder in folders where !setColourTag(colour, on: folder) { failures.append(folder.lastPathComponent) }
+        }
         guard failures.isEmpty else { throw AppError("Couldn’t set the icon on: \(failures.joined(separator: ", "))") }
         NSApp.terminate(nil)
     }
