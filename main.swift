@@ -1813,6 +1813,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
         let chooseButton = button("Choose File…", symbolName: "photo.on.rectangle", target: self, action: #selector(chooseFile))
         let removeButton = button("Remove Icon", symbolName: "arrow.uturn.backward", target: self, action: #selector(removeIcon))
+        // Red, like macOS's own destructive buttons.
+        removeButton.hasDestructiveAction = true
+        removeButton.contentTintColor = .systemRed
+        removeButton.attributedTitle = NSAttributedString(string: removeButton.title, attributes: [
+            .foregroundColor: NSColor.systemRed, .font: removeButton.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)])
         let settingsButton = NSButton(image: symbol("gearshape", size: 14) ?? NSImage(), target: self, action: #selector(showSettings(_:)))
         settingsButton.bezelStyle = .rounded
         settingsButton.controlSize = .large
