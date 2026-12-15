@@ -3,7 +3,7 @@
 Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and pick an icon. One search box covers three tabs, each showing how many matches it has:
 
 - **Your Library:** the icons in *iCloud Drive/Mac Icons* (or another folder you choose in settings), matched by file name.
-- **Symbols & Emoji:** an SF Symbol or emoji on a standard folder, in any Finder colour: the same look as Finder's Customise Folder. Suggestions come from the macOS SF Symbols index and Apple Intelligence, for the folder name or whatever you type. Pick a colour with the dots at the top right; the previews show the result.
+- **Symbols & Emoji:** an SF Symbol or emoji on a standard folder, in any Finder colour: the same look as Finder's Customise Folder. Suggestions come from the macOS SF Symbols index and Apple Intelligence, for the folder name or whatever you type. Pick a tag colour with the **Tag** dots at the top right (hover to see the tag name); the previews show the result.
 - **macOSicons:** a live search of macosicons.com, made only while this tab is open, to save your monthly allowance. Any icon you pick is saved into your library folder, so your library grows.
 - **Ideas:** Apple Intelligence (on-device) reads the folder name and suggests search terms. Click one to search for it.
 
@@ -17,7 +17,7 @@ Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and 
 
 ### Symbols, emoji and colour
 
-macOS 26 stores these settings in an extended attribute on the folder (`com.apple.icon.folder#S`, e.g. `{"sym":"car.fill"}` or `{"emoji":"🍕"}`), plus the folder's "custom icon" flag. The colour comes from Finder's colour tags, so choosing **Red** adds the Red tag and removes any other colour tag. Your other tags are kept. Apple doesn't document this format, so a future macOS could change it. Older Macs, and copies made without extended attributes, show a plain folder.
+macOS 26 stores these settings in an extended attribute on the folder (`com.apple.icon.folder#S`, e.g. `{"sym":"car.fill"}` or `{"emoji":"🍕"}`), plus the folder's "custom icon" flag. The colour comes from Finder's colour tags, so choosing red adds the Red tag and removes any other colour tag. If one of your Finder favourite tags has a colour's name (for example "Grey" rather than "Gray"), that exact tag is used. Your other tags are kept. Apple doesn't document this format, so a future macOS could change it. Older Macs, and copies made without extended attributes, show a plain folder.
 
 Applying a symbol or emoji replaces any image icon, and applying an image replaces the symbol or emoji. **Remove Icon** removes either kind but leaves tags alone, so a colour tag keeps colouring the folder until you remove that tag in Finder.
 

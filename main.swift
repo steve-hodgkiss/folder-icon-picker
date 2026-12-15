@@ -237,6 +237,13 @@ enum FolderColour: Int, CaseIterable {
     case none = 0, grey, green, purple, blue, yellow, red, orange
     var name: String { ["None", "Grey", "Green", "Purple", "Blue", "Yellow", "Red", "Orange"][rawValue] }
     var color: NSColor { [.secondaryLabelColor, .systemGray, .systemGreen, .systemPurple, .systemBlue, .systemYellow, .systemRed, .systemOrange][rawValue] }
+    /// The exact tag added for this colour: one of your Finder favourite tags if it has this
+    /// colour's name (e.g. "Grey" or "Gray"), otherwise Finder's standard name.
+    var tagName: String {
+        let favourites = (CFPreferencesCopyAppValue("FavoriteTagNames" as CFString, "com.apple.finder" as CFString) as? [String]) ?? []
+        let names = rawValue == 1 ? ["grey", "gray"] : [name.lowercased()]
+        return favourites.first { names.contains($0.lowercased()) } ?? name
+    }
     init?(name: String) {
         guard let c = FolderColour.allCases.first(where: { $0.name.lowercased() == name.lowercased() || (name.lowercased() == "gray" && $0 == .grey) }) else { return nil }
         self = c
@@ -284,7 +291,7 @@ func setColourTag(_ colour: FolderColour, on url: URL) -> Bool {
     }
     let colourNames = Set(FolderColour.allCases.dropFirst().map { $0.name.lowercased() } + ["gray"])
     tags.removeAll { colourNames.contains(String($0.split(separator: "\n").first ?? "").lowercased()) }
-    if colour != .none { tags.append("\(colour.name)\n\(colour.rawValue)") }
+    if colour != .none { tags.append("\(colour.tagName)\n\(colour.rawValue)") }
     if tags.isEmpty { removexattr(url.path, tagsAttribute, 0); return true }
     guard let data = try? PropertyListSerialization.data(fromPropertyList: tags, format: .binary, options: 0) else { return false }
     return writeAttribute(tagsAttribute, data, to: url)
@@ -1009,10 +1016,10 @@ final class ColourDot: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 22).isActive = true
         heightAnchor.constraint(equalToConstant: 22).isActive = true
-        toolTip = colour == .none ? "No colour (keep the folder’s current colour)" : "\(colour.name) – adds Finder’s \(colour.name) tag"
+        toolTip = colour == .none ? "No tag (keep the folder’s current colour)" : "\(colour.tagName) tag"
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
-        setAccessibilityLabel(colour.name)
+        setAccessibilityLabel(colour == .none ? "No tag" : "\(colour.tagName) tag")
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1383,7 +1390,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         filtersButton.toolTip = "Filter macOSicons results"
         colourDots = FolderColour.allCases.map { ColourDot($0, target: self, action: #selector(colourChanged(_:))) }
         colourDots.first?.isOn = true
-        let colourLabel = NSTextField(labelWithString: "Colour")
+        let colourLabel = NSTextField(labelWithString: "Tag")
         colourLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         colourLabel.textColor = .secondaryLabelColor
         colourStack = NSStackView(views: [colourLabel] + colourDots)
@@ -1564,7 +1571,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func updateLocalStatus() {
         switch currentTab {
         case 0: setStatus("\(library.count) in \(iconsDir.lastPathComponent)" + (settings.smart ? "  ·  Smart also finds related names" : ""), busy: false)
-        case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  pick a colour, then double-click to apply", busy: false)
+        case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  pick a tag colour, then double-click to apply", busy: false)
         default: break
         }
     }
@@ -1801,7 +1808,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             self.decorations = found.map {
                 let c = Candidate(name: $0.displayName, detail: $0.kind == .sym ? "SF Symbol" : "Emoji \($0.value)", source: .decoration($0))
                 c.notes = [$0.kind == .sym ? "SF Symbol “\($0.value)”" : "Emoji \($0.value)",
-                           "Choose a colour at the top right, then apply"]
+                           "Choose a tag colour at the top right, then apply"]
                 return c
             }
             self.decorationsTask = nil
