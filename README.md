@@ -11,7 +11,7 @@ Change folder icons from Finder. Right-click a folder, choose **Quick Actions �
 - **macOSicons** searches [macosicons.com](https://macosicons.com) and saves any icon you use to your library.
 - **Ideas** uses Apple Intelligence on your Mac to suggest other things to search for related to the folder name or search text.
 - **Smart** search also finds related icons, so "car" finds "BMW". **Exact** matches names only.
-- **Tag** sets a Finder colour tag and colours symbol and emoji folders. It shows the folder's current tag and only changes it if you pick a different colour.
+- **Tags** shows your Finder tags. Click a tag to add or remove it, and select as many as you like. Only the tags you click change. Symbol and emoji folders take the colour of the last selected tag.
 
 Click an icon to preview it on the folder, then double-click or press Return to apply it. **Choose File…** uses any image and **Remove Icon** restores the standard folder. Several folders can be changed at once.
 
@@ -67,7 +67,7 @@ folder-icon-picker --suggest <folder> [search]            # show ideas, symbols 
 
 macOS 26 stores them in an extended attribute on the folder (`com.apple.icon.folder#S`, e.g. `{"sym":"car.fill"}`). The colour comes from the folder's colour tag. This isn't documented by Apple and may change in a future macOS. Older Macs show a standard folder.
 
-If tags show as grey, check their colours in **Finder → Settings → Tags**. iCloud resets tag colours to match these settings.
+Newer versions of macOS don't let other apps read your tag colours. Right-click a tag in the app to set its colour to match Finder. You only need to do this once.
 
 ## Security
 

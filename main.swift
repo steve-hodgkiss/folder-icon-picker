@@ -297,19 +297,60 @@ func setColourTag(_ colour: FolderColour, on url: URL) -> Bool {
     return writeAttribute(tagsAttribute, data, to: url)
 }
 
-/// The colour tag a folder already has (matched by name, e.g. "Orange", or your own spelling like
-/// "Grey"), or .none. Names are used rather than the stored colour number, which iCloud may rewrite.
-func currentColour(of url: URL) -> FolderColour {
+/// A folder's tags as stored ("Name\nColour").
+func tagEntries(of url: URL) -> [String] {
     guard let data = readAttribute(tagsAttribute, of: url),
-          let tags = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String] else { return .none }
-    for tag in tags {
-        let name = String(tag.split(separator: "\n").first ?? "").lowercased()
-        if let c = FolderColour.allCases.dropFirst().first(where: { $0.name.lowercased() == name || $0.tagName.lowercased() == name
-                                                                     || ($0 == .grey && name == "gray") }) {
-            return c
-        }
+          let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String] else { return [] }
+    return list
+}
+func tagName(_ entry: String) -> String { String(entry.split(separator: "\n", omittingEmptySubsequences: false).first ?? "") }
+
+/// Add and remove tags by name, keeping the folder's other tags.
+func updateTags(on url: URL, adding: [String], removing: Set<String>) -> Bool {
+    let drop = Set((Array(removing) + adding).map { $0.lowercased() })
+    var list = tagEntries(of: url).filter { !drop.contains(tagName($0).lowercased()) }
+    list += adding.map { "\($0)\n\(TagColours.colour(for: $0).rawValue)" }
+    defer { NSWorkspace.shared.noteFileSystemChanged(url.path) }
+    if list.isEmpty { removexattr(url.path, tagsAttribute, 0); return true }
+    guard let data = try? PropertyListSerialization.data(fromPropertyList: list, format: .binary, options: 0) else { return false }
+    return writeAttribute(tagsAttribute, data, to: url)
+}
+
+/// Your Finder tags, in Finder's order.
+func finderFavouriteTags() -> [String] {
+    ((CFPreferencesCopyAppValue("FavoriteTagNames" as CFString, "com.apple.finder" as CFString) as? [String]) ?? [])
+        .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+}
+
+/// Tag colours. Finder keeps these in a private iCloud store other apps can't read, so you set
+/// them once here to match Finder. Tags named after a colour ("Orange") default to that colour.
+enum TagColours {
+    static let key = "tagColours"
+    static func colour(for name: String) -> FolderColour {
+        if let raw = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int])?[name],
+           let c = FolderColour(rawValue: raw) { return c }
+        if let raw = finderColours[name], let c = FolderColour(rawValue: raw) { return c }
+        return FolderColour(name: name) ?? .none
     }
-    return .none
+    /// Tag colours from Finder's synced settings, where older macOS versions keep them
+    /// (values → FinderTagDict → value → FinderTags: n = name, l = colour). Missing on newer macOS.
+    static let finderColours: [String: Int] = {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/SyncedPreferences/com.apple.finder.plist")
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let values = plist["values"] as? [String: Any],
+              let dict = (values["FinderTagDict"] as? [String: Any])?["value"] as? [String: Any],
+              let tags = dict["FinderTags"] as? [[String: Any]] else { return [:] }
+        var result: [String: Int] = [:]
+        for tag in tags { if let n = tag["n"] as? String { result[n] = (tag["l"] as? Int) ?? 0 } }
+        return result
+    }()
+    static func set(_ colour: FolderColour, for name: String) {
+        var all = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
+        all[name] = colour.rawValue
+        UserDefaults.standard.set(all, forKey: key)
+    }
 }
 
 /// Show a symbol or emoji on folders, like Finder's Customise Folder. Any image icon is removed first.
@@ -1072,41 +1113,54 @@ final class Pill: NSControl {
     }
 }
 
-/// A small round colour swatch; "None" is drawn as an outlined circle with a slash. Radio-style.
-final class ColourDot: NSControl {
-    let colour: FolderColour
-    var isOn = false { didSet { needsDisplay = true; setAccessibilityValue(isOn ? 1 : 0) } }
+/// A Finder tag you can switch on or off: a colour dot and the tag's name. Right-click to set its colour.
+final class TagChip: NSControl {
+    let name: String
+    var colour: FolderColour { didSet { needsDisplay = true } }
+    var isOn = false { didSet { needsDisplay = true; label.textColor = isOn ? .labelColor : .secondaryLabelColor; setAccessibilityValue(isOn ? 1 : 0) } }
     private var hovered = false { didSet { needsDisplay = true } }
+    private let label = NSTextField(labelWithString: "")
 
-    init(_ colour: FolderColour, target: AnyObject, action: Selector) {
-        self.colour = colour
+    init(_ name: String, colour: FolderColour, target: AnyObject, action: Selector) {
+        self.name = name; self.colour = colour
         super.init(frame: .zero)
         self.target = target; self.action = action
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 22).isActive = true
-        heightAnchor.constraint(equalToConstant: 22).isActive = true
-        toolTip = colour == .none ? "No colour tag"
-            : "\(colour.tagName) tag – also colours symbol and emoji folders"
+        label.stringValue = name
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 24),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        toolTip = "Click to add or remove the \(name) tag. Right-click to set its colour."
         setAccessibilityElement(true)
-        setAccessibilityRole(.radioButton)
-        setAccessibilityLabel(colour == .none ? "No tag" : "\(colour.tagName) tag")
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel("\(name) tag")
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let ring = bounds.insetBy(dx: 1, dy: 1)
-        let dot = bounds.insetBy(dx: 4, dy: 4)
-        if isOn || hovered {
-            (isOn ? NSColor.labelColor : NSColor.labelColor.withAlphaComponent(0.35)).setStroke()
-            let r = NSBezierPath(ovalIn: ring); r.lineWidth = 1.5; r.stroke()
+        let capsule = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height / 2 - 0.5, yRadius: bounds.height / 2 - 0.5)
+        if isOn {
+            (colour == .none ? NSColor.labelColor.withAlphaComponent(0.16) : colour.color.withAlphaComponent(0.32)).setFill()
+            capsule.fill()
+        } else {
+            NSColor.labelColor.withAlphaComponent(hovered ? 0.08 : 0.03).setFill()
+            capsule.fill()
+            NSColor.labelColor.withAlphaComponent(0.14).setStroke()
+            capsule.lineWidth = 1
+            capsule.stroke()
         }
+        let dot = NSRect(x: 9, y: bounds.midY - 5, width: 10, height: 10)
         if colour == .none {
             NSColor.secondaryLabelColor.setStroke()
-            let c = NSBezierPath(ovalIn: dot.insetBy(dx: 0.75, dy: 0.75)); c.lineWidth = 1.5; c.stroke()
-            let slash = NSBezierPath()
-            slash.move(to: NSPoint(x: dot.minX + 3, y: dot.minY + 3)); slash.line(to: NSPoint(x: dot.maxX - 3, y: dot.maxY - 3))
-            slash.lineWidth = 1.5; slash.stroke()
+            let ring = NSBezierPath(ovalIn: dot.insetBy(dx: 0.75, dy: 0.75)); ring.lineWidth = 1.5; ring.stroke()
         } else {
             colour.color.setFill(); NSBezierPath(ovalIn: dot).fill()
         }
@@ -1119,6 +1173,19 @@ final class ColourDot: NSControl {
         sendAction(action, to: target)
     }
     override func accessibilityPerformPress() -> Bool { sendAction(action, to: target); return true }
+}
+
+/// A small coloured circle for menus.
+func colourSwatch(_ colour: FolderColour) -> NSImage {
+    NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+        if colour == .none {
+            NSColor.secondaryLabelColor.setStroke()
+            let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 1.5, dy: 1.5)); ring.lineWidth = 1.5; ring.stroke()
+        } else {
+            colour.color.setFill(); NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+        }
+        return true
+    }
 }
 
 /// Fixed-width label at the start of an options row, so the rows line up.
@@ -1221,20 +1288,18 @@ final class SegmentTrack: NSView {
     }
 }
 
-/// A small tag-colour dot, like the one Finder shows by a tagged item's name.
+/// Tag-colour dots, like the ones Finder shows by a tagged item's name (up to three, overlapping).
 final class TagBadge: NSView {
-    var colour: FolderColour = .none {
-        didSet { isHidden = colour == .none; toolTip = "\(colour.tagName) tag"; needsDisplay = true }
-    }
+    var colours: [FolderColour] = [] { didSet { isHidden = colours.isEmpty; needsDisplay = true } }
     override init(frame: NSRect) { super.init(frame: frame); isHidden = true }
     required init?(coder: NSCoder) { fatalError() }
     override func draw(_ dirtyRect: NSRect) {
-        guard colour != .none else { return }
-        let ring = NSBezierPath(ovalIn: bounds)
-        NSColor.windowBackgroundColor.setFill()
-        ring.fill()
-        colour.color.setFill()
-        NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).fill()
+        let d = bounds.height
+        for (i, colour) in colours.suffix(3).reversed().enumerated() {
+            let rect = NSRect(x: bounds.maxX - d - CGFloat(i) * (d * 0.55), y: 0, width: d, height: d)
+            NSColor.windowBackgroundColor.setFill(); NSBezierPath(ovalIn: rect).fill()
+            colour.color.setFill(); NSBezierPath(ovalIn: rect.insetBy(dx: 2, dy: 2)).fill()
+        }
     }
 }
 
@@ -1415,10 +1480,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var decorations: [Candidate] = []
     var decorationsQuery: String??
     var decorationsTask: Task<Void, Never>?
-    var colour: FolderColour = .none
-    /// Tags are only changed if a Tag dot was clicked; otherwise folders keep the tags they have.
-    var tagTouched = false
-    var colourDots: [ColourDot] = []
+    /// Your Finder tags. Only the ones you switch on or off change; the folders' other tags stay.
+    var tagChips: [TagChip] = []
+    var tagsAdded = Set<String>(), tagsRemoved = Set<String>()
+    var tagsTouched: Bool { !tagsAdded.isEmpty || !tagsRemoved.isEmpty }
+    /// The colour symbol and emoji folders take: the last selected tag that has a colour.
+    var colour: FolderColour { tagChips.last { $0.isOn && $0.colour != .none }?.colour ?? .none }
     /// Tabs: 0 Library, 1 Symbols & Emoji, 2 macOSicons. The grid shows only the current tab's list.
     var currentTab = min(max(UserDefaults.standard.integer(forKey: "lastTab"), 0), 2)
     var tabPills: [Pill] = []
@@ -1426,8 +1493,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var modeTrack: SegmentTrack!
     var tabTrack: SegmentTrack!
     var tagHolder: NSView!
+    var tagStack: NSStackView!
     var filtersButton: Pill!
-    var colourStack: NSStackView!
     var firstSearch = true
     /// The folder icon in the header, which previews the selected icon.
     let folderIcon = NSImageView()
@@ -1456,7 +1523,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     init(folders: [URL]) {
         self.folders = folders
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 680),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 716),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -1541,19 +1608,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         filtersButton = Pill("Filters", symbolName: "line.3.horizontal.decrease", tint: .systemBlue, kind: .momentary,
                              target: self, action: #selector(showFilters(_:)))
         filtersButton.toolTip = "Filter macOSicons results"
-        colourDots = FolderColour.allCases.map { ColourDot($0, target: self, action: #selector(colourChanged(_:))) }
-        // Start from the tag the folder(s) already have, if they all share one.
-        let existing = Set(folders.map(currentColour(of:)))
-        colour = existing.count == 1 ? existing.first! : .none
-        for dot in colourDots { dot.isOn = dot.colour == colour }
-        tagBadge.colour = colour
-        let colourLabel = NSTextField(labelWithString: "Tag")
-        colourLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        colourLabel.textColor = .secondaryLabelColor
-        colourStack = NSStackView(views: [colourLabel] + colourDots)
-        colourStack.spacing = 2
-        colourStack.setCustomSpacing(6, after: colourLabel)
-        tagHolder = glassCapsule(colourStack, clear: true, padX: 10, padY: 2)
+        tagHolder = makeTagRow()
         optionsRow.orientation = .horizontal
         optionsRow.alignment = .centerY
         optionsRow.spacing = 8
@@ -1647,18 +1702,19 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         NSLayoutConstraint.activate([
             folderIcon.widthAnchor.constraint(equalToConstant: 48),
             folderIcon.heightAnchor.constraint(equalToConstant: 48),
-            tagBadge.widthAnchor.constraint(equalToConstant: 16),
+            tagBadge.widthAnchor.constraint(equalToConstant: 32),
             tagBadge.heightAnchor.constraint(equalToConstant: 16),
             tagBadge.trailingAnchor.constraint(equalTo: folderIcon.trailingAnchor, constant: 3),
             tagBadge.bottomAnchor.constraint(equalTo: folderIcon.bottomAnchor, constant: 2),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: tagHolder.leadingAnchor, constant: -16),
-            // The Tag picker sits in the header so it's there on every tab.
-            tagHolder.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
+            // Tags sit above the search so they're there on every tab.
+            tagHolder.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
+            tagHolder.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             tagHolder.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
-            searchField.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
+            searchField.topAnchor.constraint(equalTo: tagHolder.bottomAnchor, constant: 12),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
@@ -1988,17 +2044,95 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         }
     }
 
-    @objc func colourChanged(_ sender: ColourDot) {
-        colour = sender.colour
-        tagTouched = true
-        for dot in colourDots { dot.isOn = dot.colour == colour }
-        tagBadge.colour = colour
-        // Redraw the symbol and emoji previews in the new colour.
+    /// The row of your Finder tags. Selected ones are on all the chosen folders.
+    func makeTagRow() -> NSView {
+        let onFolders = folders.map { tagEntries(of: $0).map(tagName) }
+        let common = onFolders.dropFirst().reduce(Set(onFolders.first ?? [])) { $0.intersection($1) }
+        var names: [String] = []
+        var candidates = finderFavouriteTags() + onFolders.flatMap { $0 }
+        if candidates.isEmpty { candidates = FolderColour.allCases.dropFirst().map(\.name) }
+        for n in candidates where !names.contains(where: { $0.caseInsensitiveCompare(n) == .orderedSame }) { names.append(n) }
+        tagChips = names.map { name in
+            let chip = TagChip(name, colour: TagColours.colour(for: name), target: self, action: #selector(tagToggled(_:)))
+            chip.isOn = common.contains(name)
+            chip.menu = colourMenu(for: chip)
+            return chip
+        }
+        tagBadge.colours = tagChips.filter { $0.isOn && $0.colour != .none }.map(\.colour)
+
+        let label = NSTextField(labelWithString: "Tags")
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        tagStack = NSStackView(views: tagChips)
+        tagStack.spacing = 6
+        tagStack.translatesAutoresizingMaskIntoConstraints = false
+        // Scrolls sideways if you have more tags than fit.
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = false
+        scroll.hasVerticalScroller = false
+        scroll.horizontalScrollElasticity = .allowed
+        scroll.verticalScrollElasticity = .none
+        scroll.documentView = tagStack
+        NSLayoutConstraint.activate([
+            scroll.heightAnchor.constraint(equalToConstant: 26),
+            tagStack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor, constant: 1),
+            tagStack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+        ])
+        let row = NSStackView(views: [label, scroll])
+        row.spacing = 10
+        return glassCapsule(row, clear: true, padX: 12, padY: 3)
+    }
+
+    func colourMenu(for chip: TagChip) -> NSMenu {
+        let menu = NSMenu()
+        let title = NSMenuItem(title: "Colour of “\(chip.name)” (match Finder)", action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        for c in [FolderColour.none, .red, .orange, .yellow, .green, .blue, .purple, .grey] {
+            let item = NSMenuItem(title: c.name, action: #selector(tagColourChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = colourSwatch(c)
+            item.representedObject = [chip.name, c.rawValue] as [Any]
+            item.state = chip.colour == c ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc func tagToggled(_ chip: TagChip) {
+        chip.isOn.toggle()
+        if chip.isOn { tagsRemoved.remove(chip.name); tagsAdded.insert(chip.name) }
+        else { tagsAdded.remove(chip.name); tagsRemoved.insert(chip.name) }
+        tagsChanged()
+    }
+
+    @objc func tagColourChosen(_ item: NSMenuItem) {
+        guard let info = item.representedObject as? [Any], let name = info.first as? String,
+              let raw = info.last as? Int, let c = FolderColour(rawValue: raw),
+              let chip = tagChips.first(where: { $0.name == name }) else { return }
+        TagColours.set(c, for: name)
+        chip.colour = c
+        chip.menu = colourMenu(for: chip)
+        tagsChanged()
+    }
+
+    /// Update the header dots and redraw the symbol and emoji previews in the new colour.
+    func tagsChanged() {
+        tagBadge.colours = tagChips.filter { $0.isOn && $0.colour != .none }.map(\.colour)
         let selected = collectionView.selectionIndexPaths
         for c in decorations { c.image = nil; c.loading = false }
         collectionView.reloadSections(IndexSet(integer: 1))
         collectionView.selectionIndexPaths = selected
         for c in decorations { loadThumbnail(c) }
+    }
+
+    /// Add and remove the tags you changed; returns the folders that failed.
+    func applyTagChanges() -> [String] {
+        guard tagsTouched else { return [] }
+        let adding = tagChips.filter { $0.isOn && tagsAdded.contains($0.name) }.map(\.name)
+        return folders.filter { !updateTags(on: $0, adding: adding, removing: tagsRemoved) }.map(\.lastPathComponent)
     }
 
     /// Ask Apple Intelligence (on this Mac) which library icons suit the search, then add them.
@@ -2200,7 +2334,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                     _ = try saveToLibrary(data, name: candidate.name, kind: kind)
                     try self.apply(image)
                 case .decoration(let decoration):
-                    let failures = decorate(self.folders, with: decoration, colour: self.tagTouched ? self.colour : nil)
+                    let failures = decorate(self.folders, with: decoration, colour: nil) + self.applyTagChanges()
                     guard failures.isEmpty else { throw AppError("Couldn’t set the icon on: \(failures.joined(separator: ", "))") }
                     NSApp.terminate(nil)
                 }
@@ -2214,9 +2348,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func apply(_ image: NSImage) throws {
         var failures = setIcon(image, on: folders)
         // The tag goes on whatever the icon is; an image icon keeps its own look.
-        if tagTouched {
-            for folder in folders where !setColourTag(colour, on: folder) { failures.append(folder.lastPathComponent) }
-        }
+        failures += applyTagChanges()
         guard failures.isEmpty else { throw AppError("Couldn’t set the icon on: \(failures.joined(separator: ", "))") }
         NSApp.terminate(nil)
     }
