@@ -1221,6 +1221,23 @@ final class SegmentTrack: NSView {
     }
 }
 
+/// A small tag-colour dot, like the one Finder shows by a tagged item's name.
+final class TagBadge: NSView {
+    var colour: FolderColour = .none {
+        didSet { isHidden = colour == .none; toolTip = "\(colour.tagName) tag"; needsDisplay = true }
+    }
+    override init(frame: NSRect) { super.init(frame: frame); isHidden = true }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        guard colour != .none else { return }
+        let ring = NSBezierPath(ovalIn: bounds)
+        NSColor.windowBackgroundColor.setFill()
+        ring.fill()
+        colour.color.setFill()
+        NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).fill()
+    }
+}
+
 /// Thin vertical divider between groups of pills.
 func pillDivider() -> NSView {
     let box = NSBox()
@@ -1414,6 +1431,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var firstSearch = true
     /// The folder icon in the header, which previews the selected icon.
     let folderIcon = NSImageView()
+    let tagBadge = TagBadge()
     var originalFolderIcon: NSImage?
     var remote: [Candidate] = []
     var generation = 0
@@ -1472,6 +1490,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         folderIcon.image = originalFolderIcon
         folderIcon.imageScaling = .scaleProportionallyUpOrDown
         folderIcon.toolTip = "Preview of the selected icon"
+        tagBadge.translatesAutoresizingMaskIntoConstraints = false
+        folderIcon.addSubview(tagBadge)
         let title = NSTextField(labelWithString: "Choose an icon")
         title.font = .systemFont(ofSize: 22, weight: .bold)
         let target = folders.count == 1 ? "for “\(folders[0].lastPathComponent)”" : "for \(folders.count) folders"
@@ -1526,6 +1546,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let existing = Set(folders.map(currentColour(of:)))
         colour = existing.count == 1 ? existing.first! : .none
         for dot in colourDots { dot.isOn = dot.colour == colour }
+        tagBadge.colour = colour
         let colourLabel = NSTextField(labelWithString: "Tag")
         colourLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         colourLabel.textColor = .secondaryLabelColor
@@ -1626,6 +1647,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         NSLayoutConstraint.activate([
             folderIcon.widthAnchor.constraint(equalToConstant: 48),
             folderIcon.heightAnchor.constraint(equalToConstant: 48),
+            tagBadge.widthAnchor.constraint(equalToConstant: 16),
+            tagBadge.heightAnchor.constraint(equalToConstant: 16),
+            tagBadge.trailingAnchor.constraint(equalTo: folderIcon.trailingAnchor, constant: 3),
+            tagBadge.bottomAnchor.constraint(equalTo: folderIcon.bottomAnchor, constant: 2),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             header.trailingAnchor.constraint(lessThanOrEqualTo: tagHolder.leadingAnchor, constant: -16),
@@ -1967,6 +1992,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         colour = sender.colour
         tagTouched = true
         for dot in colourDots { dot.isOn = dot.colour == colour }
+        tagBadge.colour = colour
         // Redraw the symbol and emoji previews in the new colour.
         let selected = collectionView.selectionIndexPaths
         for c in decorations { c.image = nil; c.loading = false }
