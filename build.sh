@@ -6,9 +6,11 @@ cd "${0:A:h}"
 
 OUT="${1:-build}"
 VERSION="$(<VERSION)"
-APP="$OUT/Folder Icon Picker.app"
-
-rm -rf "$APP"
+# Build and sign in a temporary folder: iCloud Drive keeps adding file metadata
+# that codesign rejects, so the finished app is copied to $OUT afterwards.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+APP="$WORK/Folder Icon Picker.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "Building Folder Icon Picker $VERSION…"
@@ -40,7 +42,11 @@ if [[ -f $ICON ]]; then
 fi
 
 # Ad-hoc signature with the hardened runtime (blocks code injection).
-# Strip extended attributes first: iCloud Drive and Finder add some that codesign rejects.
 xattr -cr "$APP"
 codesign --force --options runtime --sign - "$APP"
-echo "Built $APP"
+
+mkdir -p "$OUT"
+rm -rf "$OUT/Folder Icon Picker.app"
+ditto --noextattr "$APP" "$OUT/Folder Icon Picker.app"
+codesign --verify "$OUT/Folder Icon Picker.app"
+echo "Built $OUT/Folder Icon Picker.app"

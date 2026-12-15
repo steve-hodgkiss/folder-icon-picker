@@ -223,11 +223,12 @@ func saveToLibrary(_ data: Data, name: String, kind: ImageKind) throws -> URL {
 /// Ask the on-device Apple Intelligence model for icon search terms that suit a folder.
 /// Returns [] if Apple Intelligence is off, unsupported or still downloading.
 /// The reply is only ever used as search text, never as a command or file path.
-func suggestSearchTerms(for folder: URL) async -> [String] {
+func suggestSearchTerms(for folder: URL, searchedFor query: String? = nil) async -> [String] {
     #if canImport(FoundationModels)
     if #available(macOS 26.0, *) {
-        guard case .available = SystemLanguageModel.default.availability else { return [] }
-        let session = LanguageModelSession(instructions: """
+        let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+        guard case .available = model.availability else { return [] }
+        let session = LanguageModelSession(model: model, instructions: """
             You help someone pick an icon for a folder on their Mac. Given the folder's name, \
             suggest 6 short search terms (1 or 2 words each) for an icon library of app and folder icons. \
             Think about what the folder probably contains and the objects or symbols that represent it, \
@@ -236,7 +237,14 @@ func suggestSearchTerms(for folder: URL) async -> [String] {
             """)
         let name = String(folder.lastPathComponent.prefix(100))
         let parent = String(folder.deletingLastPathComponent().lastPathComponent.prefix(100))
-        let prompt = "Folder name: \(name)\nInside folder: \(parent)"
+        var prompt = "Folder name: \(name)\nInside folder: \(parent)"
+        if let query = query.flatMap({ cleanText($0, max: 100) }) {
+            // The person typed their own search: base the ideas on that alone, not the folder name,
+            // or the folder name dominates and the ideas never change.
+            prompt = "Instead of a folder name, they searched for: \(query)\n"
+                + "Suggest 6 different search terms for icons of the same subject: other words for it, "
+                + "related objects and symbols. Don't repeat the search itself."
+        }
         guard let reply = try? await session.respond(to: prompt) else { return [] }
         return parseTerms(reply.content)
     }
@@ -386,18 +394,86 @@ func cleanText(_ text: String?, max: Int) -> String? {
     return cleaned.isEmpty ? nil : String(cleaned.prefix(max))
 }
 
-func localCandidates(matching query: String) -> [Candidate] {
+// MARK: - Smart library search (all on this Mac)
+
+/// Ask Apple Intelligence which icons in the library suit a search, judging by their names
+/// (e.g. "car" → "BMW", "Folder Car Repair"). Only names that really exist are returned.
+/// Names go in small batches, so one name tripping Apple's content filter can't block the rest.
+func smartLibraryPicks(for query: String, folder: URL?, names: [String]) async -> Set<String> {
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+        guard case .available = model.availability,
+              let query = cleanText(query, max: 100), !names.isEmpty else { return [] }
+        let list = Array(names.prefix(400).map { String($0.prefix(60)) })
+        let valid = Set(list)
+        let batches = stride(from: 0, to: list.count, by: 30).map { Array(list[$0..<min($0 + 30, list.count)]) }
+        var picked = Set<String>()
+        for batch in batches {
+            if Task.isCancelled { break }
+            let session = LanguageModelSession(model: model, instructions: """
+                You match a search to icon files by their names. Given a search and a list of icon names, \
+                reply with the names from the list whose subject fits the search: synonyms, related things \
+                and brands count (for "car": "BMW", "Folder Car Repair"; for "money": "Folder Coins"). \
+                Reply with the names exactly as written in the list, separated by " | ", \
+                or "none" if nothing fits. Never invent names.
+                """)
+            var prompt = "Search: \(query)\n"
+            if let folder { prompt += "For a folder named: \(String(folder.lastPathComponent.prefix(100)))\n" }
+            prompt += "Icon names:\n" + batch.joined(separator: "\n")
+            guard let reply = try? await session.respond(to: prompt) else { continue }
+            reply.content
+                .split(whereSeparator: { $0 == "|" || $0 == "\n" })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'-•*"))) }
+                .filter { valid.contains($0) }   // ignore anything that isn't a real file name
+                .forEach { picked.insert($0) }
+        }
+        return Set(picked.prefix(12))
+    }
+    #endif
+    return []
+}
+
+/// Simple word stem so "books" finds "book" and "boxes" finds "box".
+func stem(_ word: String) -> String {
+    let w = word.lowercased()
+    if w.count > 4, w.hasSuffix("es") { return String(w.dropLast(2)) }
+    if w.count > 3, w.hasSuffix("s") { return String(w.dropLast()) }
+    return w
+}
+
+func matches(_ text: String, _ word: String) -> Bool {
+    let t = text.lowercased(), w = stem(word)
+    return t.contains(w) || (w.count >= 4 && stem(t).hasPrefix(w))
+}
+
+/// Search the Mac Icons library. Exact: file names only. Smart: also what each icon looks like
+/// (Vision labels) and related words (the Apple Intelligence ideas). Best matches first.
+func localCandidates(matching query: String, smart: Bool = false, related: [String] = [],
+                     picks: Set<String> = []) -> [Candidate] {
     let files = (try? FileManager.default.contentsOfDirectory(at: iconsDir, includingPropertiesForKeys: nil,
                                                               options: [.skipsHiddenFiles])) ?? []
     let words = query.lowercased().split(separator: " ").map(String.init)
-    return files
-        .filter { imageExtensions.contains($0.pathExtension.lowercased()) }
-        .filter { url in
-            let name = url.deletingPathExtension().lastPathComponent.lowercased()
-            return words.allSatisfy { name.contains($0) }
+    let relatedTerms = related.map { $0.lowercased() }.filter { !$0.isEmpty }
+    var scored: [(Candidate, Int)] = []
+    for url in files where imageExtensions.contains(url.pathExtension.lowercased()) {
+        let name = url.deletingPathExtension().lastPathComponent
+        var score = 0, detail = ""
+        if words.allSatisfy({ matches(name, $0) }) {
+            score = 100
+        } else if smart {
+            if picks.contains(name) {
+                score = 60; detail = "Suggested by Apple Intelligence"
+            } else if let term = relatedTerms.first(where: { term in term.split(separator: " ").allSatisfy { matches(name, String($0)) } }) {
+                score = 40; detail = "Related: \(term)"
+            }
         }
-        .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        .map { Candidate(name: $0.deletingPathExtension().lastPathComponent, detail: "", source: .local($0)) }
+        guard score > 0 else { continue }
+        scored.append((Candidate(name: name, detail: detail, source: .local(url)), score))
+    }
+    return scored
+        .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.name.localizedStandardCompare($1.0.name) == .orderedAscending }
+        .map(\.0)
 }
 
 /// macOSicons' per-second limit was hit; the caller waits briefly and retries.
@@ -811,6 +887,17 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var remoteCache: [String: RemoteResults] = [:]
     /// Set once macOSicons says the monthly allowance is used up.
     var quotaExhausted = false
+    /// The Apple Intelligence ideas currently showing, and what they were made for.
+    var ideasTask: Task<Void, Never>?
+    var ideasGeneration = 0
+    var ideasQuery: String?
+    /// The current ideas, also used as related words for Smart library search.
+    var ideaTerms: [String] = []
+    /// Library icons Apple Intelligence picked for the current search, and that search.
+    var libraryPicks: Set<String> = []
+    var libraryPicksQuery: String?
+    var picksTask: Task<Void, Never>?
+
     /// Shorter searches are matched against your library only.
     static let minimumOnlineQueryLength = 3
     var applyButton: NSButton!
@@ -897,7 +984,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                          isOn: settings.smart, height: 22, target: self, action: #selector(modeChanged(_:)))
         exactPill = Pill("Exact", symbolName: "textformat", tint: .systemOrange, kind: .segment,
                          isOn: !settings.smart, height: 22, target: self, action: #selector(modeChanged(_:)))
-        smartPill.toolTip = "Smart: matches what icons look like, as well as their names"
+        smartPill.toolTip = "Smart: also finds related icons – in your library using Apple Intelligence on this Mac, and on macOSicons by what icons look like"
         exactPill.toolTip = "Exact: matches icon names only"
         let filters: [(String, String, NSColor, Bool, String)] = [
             ("macOS only", "laptopcomputer", .systemBlue, settings.macOSOnly, "Only icons made for macOS (hides iOS icons)"),
@@ -1046,17 +1133,26 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     // MARK: Apple Intelligence suggestions
 
-    func loadSuggestions() {
+    /// Ask Apple Intelligence for ideas: from the folder name, or around a search the person typed.
+    func loadSuggestions(for query: String? = nil) {
         guard let folder = folders.first else { return }
+        ideasTask?.cancel()
+        ideasGeneration += 1
+        let gen = ideasGeneration
+        ideasQuery = query?.lowercased()
         let ideasLabel = { rowLabel("Ideas", symbolName: "sparkles", tint: .systemPurple) }
-        let thinking = NSTextField(labelWithString: "Apple Intelligence is thinking…")
+        let thinking = NSTextField(labelWithString: query == nil ? "Apple Intelligence is thinking…"
+                                                                 : "Thinking of ideas like “\(query!)”…")
         thinking.font = .systemFont(ofSize: 12)
         thinking.textColor = .tertiaryLabelColor
         suggestionRow.setViews([ideasLabel(), thinking], in: .leading)
-        Task { @MainActor in
-            let terms = await suggestSearchTerms(for: folder)
+        ideasTask = Task { @MainActor in
+            let terms = await suggestSearchTerms(for: folder, searchedFor: query)
+            guard gen == self.ideasGeneration, !Task.isCancelled else { return }   // a newer request replaced this one
             guard !terms.isEmpty else {
-                let hint = NSTextField(labelWithString: "Try searching for what’s inside the folder, e.g. “camera” or “invoice”.")
+                let hint = NSTextField(labelWithString: query == nil
+                    ? "Try searching for what’s inside the folder, e.g. “camera” or “invoice”."
+                    : "No ideas for that one – try another word.")
                 hint.font = .systemFont(ofSize: 12)
                 hint.textColor = .tertiaryLabelColor
                 self.suggestionRow.setViews([ideasLabel(), hint], in: .leading)
@@ -1069,6 +1165,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 return pill
             }
             self.suggestionRow.setViews([ideasLabel()] + pills, in: .leading)
+            self.ideaTerms = terms
+            if self.settings.smart { self.refreshLibrary() }
         }
     }
 
@@ -1091,8 +1189,18 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             if !immediately {
                 try? await Task.sleep(nanoseconds: 800_000_000)   // wait for a pause in typing
                 if Task.isCancelled { return }
+                // A new typed search gets its own ideas (clicking an idea or a filter keeps the current ones).
+                let folderTerm = self.folders.first.map(searchTerm(for:))?.lowercased()
+                if query.count >= 3, query.lowercased() != self.ideasQuery, query.lowercased() != folderTerm {
+                    self.loadSuggestions(for: query)
+                }
             }
-            self.library = localCandidates(matching: query)
+            if query.lowercased() != self.libraryPicksQuery { self.libraryPicks = [] }
+            self.library = localCandidates(matching: query, smart: self.settings.smart, related: self.ideaTerms,
+                                           picks: self.libraryPicks)
+            if self.settings.smart, query.count >= 3, query.lowercased() != self.libraryPicksQuery {
+                self.loadLibraryPicks(for: query)
+            }
             self.remote = []
             self.reload()
             guard !query.isEmpty else {
@@ -1152,6 +1260,39 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.setStatus(error.localizedDescription, busy: false)
             }
+        }
+    }
+
+    /// Re-run the library part of the search (e.g. when ideas or icon labels arrive), without going online.
+    func refreshLibrary() {
+        let query = String(searchField.stringValue.trimmingCharacters(in: .whitespaces).prefix(100))
+        let before = library.count
+        library = localCandidates(matching: query, smart: settings.smart, related: ideaTerms, picks: libraryPicks)
+        collectionView.reloadSections(IndexSet(integer: 0))
+        updateApplyButton()
+        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty)
+        for candidate in library { loadThumbnail(candidate) }
+        // Keep the count at the start of the status line accurate.
+        let old = "\(before) in your library", new = "\(library.count) in your library"
+        if statusLabel.stringValue.hasPrefix(old) {
+            statusLabel.stringValue = new + statusLabel.stringValue.dropFirst(old.count)
+        }
+    }
+
+    /// Ask Apple Intelligence (on this Mac) which library icons suit the search, then add them.
+    func loadLibraryPicks(for query: String) {
+        picksTask?.cancel()
+        libraryPicksQuery = query.lowercased()
+        let names = ((try? FileManager.default.contentsOfDirectory(at: iconsDir, includingPropertiesForKeys: nil,
+                                                                   options: [.skipsHiddenFiles])) ?? [])
+            .filter { imageExtensions.contains($0.pathExtension.lowercased()) }
+            .map { $0.deletingPathExtension().lastPathComponent }
+        let folder = folders.first
+        picksTask = Task { @MainActor in
+            let picks = await smartLibraryPicks(for: query, folder: folder, names: names)
+            guard !Task.isCancelled, self.libraryPicksQuery == query.lowercased() else { return }
+            self.libraryPicks = picks
+            if !picks.isEmpty { self.refreshLibrary() }
         }
     }
 

@@ -8,7 +8,8 @@ Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and 
 
 ### Searching macOSicons
 
-- **Smart / Exact:** Smart (the default) uses macOSicons' semantic search, which matches what an icon *looks like* as well as its name. Exact matches names only.
+- **Smart / Exact:** Smart (the default) finds related icons, not just name matches. In your library, Apple Intelligence picks icons whose names fit the search, on your Mac (e.g. "car" finds "BMW"). On macOSicons it uses semantic search, which matches what an icon *looks like*. Exact matches names only.
+- **Ideas** come from the folder name at first, then follow whatever you type.
 - **Filters:** **macOS only** (on by default; hides iOS icons), **Liquid Glass**, **Dark** and **Official** (apps' own, unaltered icons). Your choices are remembered.
 - **Credit:** each result shows its designer (or "Official") and download count. Hover for details. Right-click for the designer's page, a search for that name, or Show in Finder for library icons.
 - **Saving your allowance:** online search starts after you pause typing, and only for 3 or more letters. Repeat searches in the same window are free, because results are kept. Once the monthly allowance is used up, the app says so and keeps searching your library only.
