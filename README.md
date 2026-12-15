@@ -54,7 +54,7 @@ Choose **macOSicons API Key…** from the Settings menu and paste the key from y
 
 After an update macOS may ask for your Mac login password to read the key. Click **Always Allow**. Each build is signed locally, so the Keychain treats it as a new app.
 
-To save your monthly allowance, online searches only run on the macOSicons tab, after you stop typing, and aren't repeated.
+To save your monthly allowance, online searches only run on the macOSicons tab, after you stop typing, and aren't repeated. The macOSicons tab shows how many searches you have left and when they reset.
 
 ## Command line
 

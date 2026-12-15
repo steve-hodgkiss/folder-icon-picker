@@ -30,6 +30,7 @@ var iconsDir: URL {
 var isCustomLibrary: Bool { iconsDir.standardizedFileURL != defaultIconsDir.standardizedFileURL }
 let imageExtensions: Set<String> = ["icns", "png", "jpg", "jpeg", "ico", "heic", "tif", "tiff", "gif", "webp"]
 let searchEndpoint = URL(string: "https://api.macosicons.com/api/v1/search")!
+let usageEndpoint = URL(string: "https://api.macosicons.com/api/v1/usage")!
 
 /// Safety limits for anything that comes from the internet or disk.
 enum Limits {
@@ -842,6 +843,35 @@ struct RateLimited: Error {}
 /// The monthly search allowance is used up; no point searching again this session.
 struct QuotaExhausted: Error {}
 
+/// How many macOSicons searches are left this month. Checking this doesn't use up a search.
+struct SearchUsage {
+    var used: Int, limit: Int, remaining: Int
+    let resetsAt: Date?
+    var resetText: String {
+        guard let resetsAt else { return "next month" }
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("d MMM")
+        return f.string(from: resetsAt)
+    }
+}
+
+func searchUsage(apiKey: String) async -> SearchUsage? {
+    var request = URLRequest(url: usageEndpoint)
+    request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+    request.setValue("FolderIconPicker/1.2", forHTTPHeaderField: "User-Agent")
+    guard let (data, status) = try? await fetch(request, maxBytes: 100_000), (200..<300).contains(status) else { return nil }
+    struct Counts: Decodable { let used: Int?; let limit: Int?; let remaining: Int? }
+    struct Endpoints: Decodable { let search: Counts? }
+    struct Period: Decodable { let resetsAt: String? }
+    struct Response: Decodable { let endpoints: Endpoints?; let period: Period? }
+    guard let r = try? JSONDecoder().decode(Response.self, from: data), let c = r.endpoints?.search,
+          let limit = c.limit, limit >= 0, limit < 10_000_000 else { return nil }
+    let used = max(0, c.used ?? 0)
+    let remaining = max(0, c.remaining ?? (limit - used))
+    let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let resets = r.period?.resetsAt.flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
+    return SearchUsage(used: used, limit: limit, remaining: remaining, resetsAt: resets)
+}
+
 struct RemoteResults {
     let candidates: [Candidate]
     let total: Int?
@@ -1474,6 +1504,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var remoteCache: [String: RemoteResults] = [:]
     /// Set once macOSicons says the monthly allowance is used up.
     var quotaExhausted = false
+    /// Searches left this month, checked once per window (the check itself is free).
+    var usage: SearchUsage?
+    var usageChecked = false
+    var quotaMessage: String { "macOSicons searches used up this month – they reset on \(usage?.resetText ?? "the 1st")" }
     /// The Apple Intelligence ideas currently showing, and what they were made for.
     var ideasTask: Task<Void, Never>?
     var ideasGeneration = 0
@@ -1798,7 +1832,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         switch currentTab {
         case 0: emptyLabel.stringValue = query.isEmpty ? "Your \(iconsDir.lastPathComponent) folder is empty" : "Nothing in your library matches “\(query)”"
         case 1: emptyLabel.stringValue = decorationsTask != nil ? "Finding symbols and emoji…" : "No symbols or emoji for “\(query)”"
-        default: emptyLabel.stringValue = quotaExhausted ? "macOSicons search allowance used up this month"
+        default: emptyLabel.stringValue = quotaExhausted ? quotaMessage
             : cachedKey == .some(nil) ? "Add your macOSicons API key to search online"
             : query.count < Self.minimumOnlineQueryLength
             ? "Type at least \(Self.minimumOnlineQueryLength) letters to search macOSicons" : "No macOSicons results for “\(query)”"
@@ -1965,7 +1999,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             }
             if self.quotaExhausted {
                 self.updateEmpty()
-                self.setStatus("macOSicons monthly search allowance used up – it resets next month", busy: false)
+                self.setStatus(self.quotaMessage, busy: false)
                 return
             }
             let cacheKey = "\(self.settings.smart)|\(self.settings.filters.joined(separator: "&"))|\(query.lowercased())"
@@ -1981,6 +2015,18 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 self.updateEmpty()
                 self.setStatus("Add your macOSicons API key to search online too", busy: false)
                 return
+            }
+            // Check the monthly allowance first, so a used-up allowance doesn't waste a request.
+            if !self.usageChecked {
+                self.usageChecked = true
+                self.usage = await searchUsage(apiKey: key)
+                guard gen == self.generation, !Task.isCancelled else { return }
+                if let usage = self.usage, usage.remaining == 0 {
+                    self.quotaExhausted = true
+                    self.updateEmpty()
+                    self.setStatus(self.quotaMessage, busy: false)
+                    return
+                }
             }
             // macOSicons allows 2 searches a second: keep at least 0.6 s between them.
             let wait = 0.6 - Date().timeIntervalSince(self.lastRemoteSearch)
@@ -2006,13 +2052,15 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                     }
                 }
                 self.remoteCache[cacheKey] = results
+                if var u = self.usage { u.used += 1; u.remaining = max(0, u.remaining - 1); self.usage = u }
                 guard gen == self.generation else { return }
                 self.show(results: results)
             } catch is QuotaExhausted {
                 self.quotaExhausted = true
+                if var u = self.usage { u.remaining = 0; self.usage = u }
                 guard gen == self.generation else { return }
                 self.updateEmpty()
-                self.setStatus("macOSicons monthly search allowance used up – it resets next month", busy: false)
+                self.setStatus(self.quotaMessage, busy: false)
             } catch {
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.setStatus(error.localizedDescription, busy: false)
@@ -2173,6 +2221,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         status += " on macOSicons"
         if results.smartFellBack { status += "  ·  smart search unavailable, matched names only" }
         if results.candidates.isEmpty && !settings.filters.isEmpty { status += "  ·  try turning off some filters" }
+        if let usage { status += "  ·  \(usage.remaining) of \(usage.limit) searches left until \(usage.resetText)" }
         setStatus(status, busy: false)
     }
 
