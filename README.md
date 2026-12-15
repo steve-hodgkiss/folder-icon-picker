@@ -8,6 +8,8 @@ Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and 
 
 Double-click an icon, or select it and press Return, to apply it. **Remove Icon** restores the standard folder look. **Choose File…** lets you use any image. You can select several folders at once.
 
+![Folder Icon Picker: Apple Intelligence ideas, your icon library and macOSicons results](docs/screenshot.png)
+
 ## Requirements
 
 - macOS 13 or later; developed and tested on macOS 27 (Apple Intelligence ideas need macOS 26+ with Apple Intelligence turned on; without it the picker still works)
