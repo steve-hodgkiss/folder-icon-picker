@@ -17,8 +17,17 @@ import FoundationModels
 
 // MARK: - Settings
 
-let iconsDir = FileManager.default.homeDirectoryForCurrentUser
+let defaultIconsDir = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Mac Icons", isDirectory: true)
+/// The icon library: iCloud Drive/Mac Icons unless another folder was chosen in settings.
+/// A chosen folder is checked like any target folder (real, not a package or system location).
+var iconsDir: URL {
+    if let path = UserDefaults.standard.string(forKey: "libraryPath"), let folder = validFolders([path]).first {
+        return folder
+    }
+    return defaultIconsDir
+}
+var isCustomLibrary: Bool { iconsDir.standardizedFileURL != defaultIconsDir.standardizedFileURL }
 let imageExtensions: Set<String> = ["icns", "png", "jpg", "jpeg", "ico", "heic", "tif", "tiff", "gif", "webp"]
 let searchEndpoint = URL(string: "https://api.macosicons.com/api/v1/search")!
 
@@ -372,7 +381,7 @@ func saveToLibrary(_ data: Data, name: String, kind: ImageKind) throws -> URL {
             continue
         }
     }
-    throw AppError("Couldn’t find a free file name in Mac Icons.")
+    throw AppError("Couldn’t find a free file name in \(iconsDir.lastPathComponent).")
 }
 
 // MARK: - Apple Intelligence suggestions (runs on-device)
@@ -1189,6 +1198,31 @@ final class SectionHeader: NSView, NSCollectionViewElement {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+// MARK: - About
+
+@MainActor
+func showAboutPanel() {
+    let body = NSMutableAttributedString()
+    let para = NSMutableParagraphStyle()
+    para.alignment = .center
+    para.paragraphSpacing = 6
+    let text: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor,
+                                               .paragraphStyle: para]
+    func add(_ string: String, link: String? = nil) {
+        var attrs = text
+        if let link, let url = URL(string: link) { attrs[.link] = url }
+        body.append(NSAttributedString(string: string, attributes: attrs))
+    }
+    add("Choose folder icons from your own library, SF Symbols and emoji, or macosicons.com.\n")
+    add("github.com/steve-hodgkiss/folder-icon-picker", link: "https://github.com/steve-hodgkiss/folder-icon-picker")
+    add("\n\nIcon search by ")
+    add("macOSicons", link: "https://macosicons.com")
+    add(". Not affiliated with macOSicons or Apple. Suggestions use Apple Intelligence on this Mac.\n")
+    add("MIT licence")
+    NSApp.activate(ignoringOtherApps: true)
+    NSApp.orderFrontStandardAboutPanel(options: [.credits: body])
+}
+
 // MARK: - Picker window
 
 @MainActor
@@ -1331,7 +1365,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             pill.tag = i
             return pill
         }
-        tabPills[0].toolTip = "Icons in iCloud Drive/Mac Icons"
+        tabPills[0].toolTip = "Icons in your icon library folder (choose it with the settings button)"
         tabPills[1].toolTip = "An SF Symbol or emoji on a standard folder, in a Finder colour"
         tabPills[2].toolTip = "Search macosicons.com (only searched while this tab is open, to save your allowance)"
         let tabTrack = SegmentTrack(tabPills)
@@ -1421,7 +1455,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
         let chooseButton = button("Choose File…", symbolName: "photo.on.rectangle", target: self, action: #selector(chooseFile))
         let removeButton = button("Remove Icon", symbolName: "arrow.uturn.backward", target: self, action: #selector(removeIcon))
-        let keyButton = button("API Key", symbolName: "key", target: self, action: #selector(editAPIKey))
+        let settingsButton = NSButton(image: symbol("gearshape", size: 14) ?? NSImage(), target: self, action: #selector(showSettings(_:)))
+        settingsButton.bezelStyle = .rounded
+        settingsButton.controlSize = .large
+        settingsButton.toolTip = "Settings: macOSicons API key and icon library folder"
+        settingsButton.setAccessibilityLabel("Settings")
         let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel))
         cancelButton.controlSize = .large
         cancelButton.keyEquivalent = "\u{1b}"
@@ -1430,7 +1468,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         applyButton.keyEquivalent = "\r"
         applyButton.isEnabled = false
 
-        let left = NSStackView(views: [chooseButton, removeButton, keyButton])
+        let left = NSStackView(views: [settingsButton, chooseButton, removeButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
         for v in [header, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
@@ -1513,7 +1551,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func updateEmpty() {
         let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         switch currentTab {
-        case 0: emptyLabel.stringValue = query.isEmpty ? "Your Mac Icons folder is empty" : "Nothing in your library matches “\(query)”"
+        case 0: emptyLabel.stringValue = query.isEmpty ? "Your \(iconsDir.lastPathComponent) folder is empty" : "Nothing in your library matches “\(query)”"
         case 1: emptyLabel.stringValue = decorationsTask != nil ? "Finding symbols and emoji…" : "No symbols or emoji for “\(query)”"
         default: emptyLabel.stringValue = quotaExhausted ? "macOSicons search allowance used up this month"
             : cachedKey == .some(nil) ? "Add your macOSicons API key to search online"
@@ -1525,7 +1563,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     func updateLocalStatus() {
         switch currentTab {
-        case 0: setStatus("\(library.count) in Mac Icons" + (settings.smart ? "  ·  Smart also finds related names" : ""), busy: false)
+        case 0: setStatus("\(library.count) in \(iconsDir.lastPathComponent)" + (settings.smart ? "  ·  Smart also finds related names" : ""), busy: false)
         case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  pick a colour, then double-click to apply", busy: false)
         default: break
         }
@@ -2019,6 +2057,73 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         else { setStatus("Couldn’t remove the icon from: \(failures.joined(separator: ", "))", busy: false) }
     }
 
+    // MARK: Settings menu
+
+    @objc func showSettings(_ sender: NSButton) {
+        let menu = NSMenu()
+        let key = menu.addItem(withTitle: "macOSicons API Key…", action: #selector(editAPIKey), keyEquivalent: "")
+        key.target = self
+        key.image = symbol("key", size: 13)
+        menu.addItem(.separator())
+        let header = menu.addItem(withTitle: "Icon library: \(iconsDir.lastPathComponent)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        header.toolTip = iconsDir.path
+        let change = menu.addItem(withTitle: "Choose Icon Library Folder…", action: #selector(chooseLibraryFolder), keyEquivalent: "")
+        change.target = self
+        change.image = symbol("folder", size: 13)
+        if isCustomLibrary {
+            let reset = menu.addItem(withTitle: "Use iCloud Drive/Mac Icons", action: #selector(resetLibraryFolder), keyEquivalent: "")
+            reset.target = self
+            reset.image = symbol("icloud", size: 13)
+        }
+        let show = menu.addItem(withTitle: "Show Icon Library in Finder", action: #selector(showLibrary), keyEquivalent: "")
+        show.target = self
+        show.image = symbol("magnifyingglass", size: 13)
+        menu.addItem(.separator())
+        let about = menu.addItem(withTitle: "About Folder Icon Picker", action: #selector(showAbout), keyEquivalent: "")
+        about.target = self
+        about.image = symbol("info.circle", size: 13)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc func showAbout() { showAboutPanel() }
+
+    @objc func chooseLibraryFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = iconsDir
+        panel.prompt = "Use This Folder"
+        panel.message = "Choose the folder that holds your icons. Icons you pick from macOSicons are saved here too."
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            guard let folder = validFolders([url.path]).first else {
+                self.setStatus("That folder can’t be used for icons (system locations and app bundles aren’t allowed).", busy: false)
+                return
+            }
+            UserDefaults.standard.set(folder.path, forKey: "libraryPath")
+            self.libraryChanged()
+        }
+    }
+
+    @objc func resetLibraryFolder() {
+        UserDefaults.standard.removeObject(forKey: "libraryPath")
+        libraryChanged()
+    }
+
+    @objc func showLibrary() {
+        try? FileManager.default.createDirectory(at: iconsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([iconsDir])
+    }
+
+    func libraryChanged() {
+        libraryPicks = []
+        libraryPicksQuery = nil   // picks were for the old folder
+        runSearch(immediately: true)
+        setStatus("Icon library: \(iconsDir.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))", busy: false)
+    }
+
     @objc func editAPIKey() {
         let alert = NSAlert()
         alert.messageText = "macOSicons API Key"
@@ -2086,11 +2191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) { DecorationPreviews.cleanUp() }
+    @objc func showAbout() { showAboutPanel() }
 
     func makeMenu() -> NSMenu {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Folder Icon Picker", action: #selector(showAbout), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Folder Icon Picker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)

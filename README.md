@@ -2,9 +2,9 @@
 
 Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and pick an icon. One search box covers three tabs, each showing how many matches it has:
 
-- **Your Library:** the icons in *iCloud Drive/Mac Icons*, matched by file name.
+- **Your Library:** the icons in *iCloud Drive/Mac Icons* (or another folder you choose in settings), matched by file name.
 - **Symbols & Emoji:** an SF Symbol or emoji on a standard folder, in any Finder colour: the same look as Finder's Customise Folder. Suggestions come from the macOS SF Symbols index and Apple Intelligence, for the folder name or whatever you type. Pick a colour with the dots at the top right; the previews show the result.
-- **macOSicons:** a live search of macosicons.com, made only while this tab is open, to save your monthly allowance. Any icon you pick is saved into *Mac Icons*, so your library grows.
+- **macOSicons:** a live search of macosicons.com, made only while this tab is open, to save your monthly allowance. Any icon you pick is saved into your library folder, so your library grows.
 - **Ideas:** Apple Intelligence (on-device) reads the folder name and suggests search terms. Click one to search for it.
 
 ### Searching macOSicons
@@ -21,7 +21,9 @@ macOS 26 stores these settings in an extended attribute on the folder (`com.appl
 
 Applying a symbol or emoji replaces any image icon, and applying an image replaces the symbol or emoji. **Remove Icon** removes either kind but leaves tags alone, so a colour tag keeps colouring the folder until you remove that tag in Finder.
 
-Selecting an icon previews it on the folder at the top of the window. Double-click an icon, or select it and press Return, to apply it. The window reopens on the tab you used last. **Remove Icon** restores the standard folder look. **Choose File…** lets you use any image. You can select several folders at once.
+Selecting an icon previews it on the folder at the top of the window. Double-click an icon, or select it and press Return, to apply it.
+
+The **settings** menu (the cog, bottom left) also lets you choose a different icon library folder, show the library in Finder, or open the About panel. The window reopens on the tab you used last. **Remove Icon** restores the standard folder look. **Choose File…** lets you use any image. You can select several folders at once.
 
 ![Folder Icon Picker: Apple Intelligence ideas, your icon library and macOSicons results](docs/screenshot.png)
 
@@ -59,9 +61,9 @@ To update a source install, run `git pull && ./install.sh`.
 
 ### macOSicons API key
 
-The first time you search, click **API Key** and paste your key. You get one from your account settings at macosicons.com. It's stored in your login Keychain and only sent to `api.macosicons.com`.
+The first time you search, click the **settings** button (the cog, bottom left), choose **macOSicons API Key…** and paste your key. You get one from your account settings at macosicons.com. It's stored in your login Keychain and only sent to `api.macosicons.com`.
 
-**Keychain prompt after updates:** the app is signed locally, so each rebuild looks like a new app to the Keychain. macOS may then ask for your **login keychain password**, which is your Mac login password, to let it read the saved key. Click **Always Allow**. To avoid the prompt entirely, click **Deny**, then **API Key → Remove Saved Key**, and paste the key again.
+**Keychain prompt after updates:** the app is signed locally, so each rebuild looks like a new app to the Keychain. macOS may then ask for your **login keychain password**, which is your Mac login password, to let it read the saved key. Click **Always Allow**. To avoid the prompt entirely, click **Deny**, then **settings → macOSicons API Key… → Remove Saved Key**, and paste the key again.
 
 ## Command line
 
@@ -84,7 +86,7 @@ From a source checkout, run it as `./folder-icon-picker`.
 - **No cookies or cache are kept.** Network requests have timeouts.
 - **Download sizes are capped:** search results 2 MB, thumbnails 3 MB, icons 25 MB.
 - **Images are checked before use.** Each image is identified by its first bytes and must decode with sensible dimensions (at most 4096 px). Anything else is discarded, never saved.
-- **Saved files stay in Mac Icons.** Names from the internet are cleaned up. Files are written only inside *Mac Icons*, never overwrite an existing file and never follow links.
+- **Saved files stay in your library folder.** Names from the internet are cleaned up. Files are written only inside that folder (a chosen folder is checked like any target folder: no system locations or app bundles), never overwrite an existing file and never follow links.
 - **Only real folders are accepted.** App bundles and other packages, system locations and relative paths are refused.
 - **Apple Intelligence output** is filtered to short plain words and only ever used as search text. Symbol names it suggests are checked against the system, emoji must be a single real emoji, and library picks must match real file names.
 - **Symbol, emoji and colour settings** are written as fixed JSON and tag data, never with text taken straight from the model or the web. Previews are drawn from scratch folders in the app's own temporary folder, which is removed when the app quits.
