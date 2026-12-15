@@ -840,7 +840,37 @@ func button(_ title: String, symbolName: String, target: AnyObject, action: Sele
     b.imagePosition = .imageLeading
     b.bezelStyle = .push
     b.controlSize = .large
+    glassify(b)
     return b
+}
+
+/// Liquid Glass buttons on macOS 26 and later (optionally tinted); the standard look before that.
+func glassify(_ button: NSButton, tint: NSColor? = nil) {
+    if #available(macOS 26.0, *) {
+        button.bezelStyle = .glass
+        if let tint { button.bezelColor = tint }
+    }
+}
+
+/// Wrap a view in a glass capsule on macOS 26 and later; a plain padded wrapper before that.
+func glassCapsule(_ content: NSView, clear: Bool = false, padX: CGFloat = 8, padY: CGFloat = 3) -> NSView {
+    content.translatesAutoresizingMaskIntoConstraints = false
+    let inner = NSView()
+    inner.addSubview(content)
+    NSLayoutConstraint.activate([
+        content.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: padX),
+        content.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -padX),
+        content.topAnchor.constraint(equalTo: inner.topAnchor, constant: padY),
+        content.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -padY),
+    ])
+    if #available(macOS 26.0, *) {
+        let glass = NSGlassEffectView()
+        glass.style = clear ? .clear : .regular
+        glass.cornerRadius = 15
+        glass.contentView = inner
+        return glass
+    }
+    return inner
 }
 
 /// A rounded tile that highlights on hover and shows selection with an accent ring.
@@ -891,6 +921,8 @@ final class Pill: NSControl {
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private var tracking: NSTrackingArea?
+    /// On macOS 26+, momentary pills sit on tinted Liquid Glass (an NSGlassEffectView).
+    private var glass: NSView?
 
     private let height: CGFloat
 
@@ -918,7 +950,22 @@ final class Pill: NSControl {
         stack.alignment = .centerY
         stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        if kind == .momentary, #available(macOS 26.0, *) {
+            let g = NSGlassEffectView()
+            g.cornerRadius = height / 2
+            let content = NSView()
+            g.contentView = content
+            g.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(g)
+            NSLayoutConstraint.activate([
+                g.leadingAnchor.constraint(equalTo: leadingAnchor), g.trailingAnchor.constraint(equalTo: trailingAnchor),
+                g.topAnchor.constraint(equalTo: topAnchor), g.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+            content.addSubview(stack)
+            glass = g
+        } else {
+            addSubview(stack)
+        }
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -959,10 +1006,17 @@ final class Pill: NSControl {
             text = .labelColor
             icon = tint
         case .segment:
-            background = isOn ? neutral.withAlphaComponent(0.16) : neutral.withAlphaComponent(isHovered ? 0.06 : 0)
+            background = isOn ? .clear : neutral.withAlphaComponent(isHovered ? 0.06 : 0)   // the track slides a highlight here
             border = .clear
             text = isOn ? .labelColor : .secondaryLabelColor
             icon = isOn ? tint : .secondaryLabelColor
+        }
+        if #available(macOS 26.0, *), let glass = glass as? NSGlassEffectView {
+            // Tinted glass instead of a flat fill; hover and press deepen the tint.
+            glass.tintColor = tint.withAlphaComponent(isPressed ? 0.5 : isHovered ? 0.38 : 0.26)
+            background = .clear
+            border = .clear
+            text = .labelColor
         }
         label.textColor = text
         iconView.contentTintColor = icon
@@ -1069,28 +1123,86 @@ func rowLabel(_ text: String, symbolName: String, tint: NSColor) -> NSView {
 
 /// Rounded neutral track holding segment pills, like a native segmented control.
 final class SegmentTrack: NSView {
+    let pills: [Pill]
+    private let indicator = NSView()
+    private let isGlass: Bool
+    private var animating = false
+
     init(_ pills: [Pill]) {
+        self.pills = pills
+        if #available(macOS 26.0, *) { isGlass = true } else { isGlass = false }
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerCurve = .continuous
-        layer?.cornerRadius = 13
         let stack = NSStackView(views: pills)
         stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        indicator.wantsLayer = true
+        indicator.layer?.cornerCurve = .continuous
+        let content = NSView()
+        content.addSubview(indicator)
+        content.addSubview(stack)
+        var host: NSView = content
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 13
+            glass.contentView = content
+            host = glass
+        } else {
+            wantsLayer = true
+            layer?.cornerCurve = .continuous
+            layer?.cornerRadius = 13
+        }
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
         NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.topAnchor.constraint(equalTo: topAnchor),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(equalToConstant: 26),
         ])
+        colourIndicator()
     }
     required init?(coder: NSCoder) { fatalError() }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
-        layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
-        layer?.borderWidth = 1
+
+    override func layout() {
+        super.layout()
+        if !animating { moveIndicator(animated: false) }
+    }
+
+    /// Slide the highlight to the selected segment.
+    func moveIndicator(animated: Bool) {
+        guard let on = pills.first(where: { $0.isOn }), let parent = indicator.superview else {
+            indicator.isHidden = true; return
+        }
+        let target = on.convert(on.bounds, to: parent)
+        indicator.isHidden = false
+        indicator.layer?.cornerRadius = target.height / 2
+        guard animated, window != nil, !indicator.frame.isEmpty else { indicator.frame = target; return }
+        animating = true
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ctx.allowsImplicitAnimation = true
+            indicator.animator().frame = target
+        }, completionHandler: { [weak self] in self?.animating = false })
+    }
+
+    private func colourIndicator() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            indicator.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isGlass ? 0.14 : 0.16).cgColor
+            if !isGlass {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
+                layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+                layer?.borderWidth = 1
+            }
+        }
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colourIndicator()
     }
 }
 
@@ -1277,7 +1389,9 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var currentTab = min(max(UserDefaults.standard.integer(forKey: "lastTab"), 0), 2)
     var tabPills: [Pill] = []
     let optionsRow = NSStackView()
-    var modeTrack: NSView!
+    var modeTrack: SegmentTrack!
+    var tabTrack: SegmentTrack!
+    var tagHolder: NSView!
     var filtersButton: Pill!
     var colourStack: NSStackView!
     var firstSearch = true
@@ -1377,7 +1491,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         tabPills[0].toolTip = "Icons in your icon library folder (choose it with the settings button)"
         tabPills[1].toolTip = "An SF Symbol or emoji on a standard folder, in a Finder colour"
         tabPills[2].toolTip = "Search macosicons.com (only searched while this tab is open, to save your allowance)"
-        let tabTrack = SegmentTrack(tabPills)
+        tabTrack = SegmentTrack(tabPills)
 
         // Options for the current tab, on the right of the same row.
         smartPill = Pill("Smart", symbolName: "sparkle.magnifyingglass", tint: .systemOrange, kind: .segment,
@@ -1398,6 +1512,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         colourStack = NSStackView(views: [colourLabel] + colourDots)
         colourStack.spacing = 2
         colourStack.setCustomSpacing(6, after: colourLabel)
+        tagHolder = glassCapsule(colourStack, clear: true, padX: 10, padY: 2)
         optionsRow.orientation = .horizontal
         optionsRow.alignment = .centerY
         optionsRow.spacing = 8
@@ -1467,20 +1582,23 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let settingsButton = NSButton(image: symbol("gearshape", size: 14) ?? NSImage(), target: self, action: #selector(showSettings(_:)))
         settingsButton.bezelStyle = .rounded
         settingsButton.controlSize = .large
+        glassify(settingsButton)
         settingsButton.toolTip = "Settings: macOSicons API key and icon library folder"
         settingsButton.setAccessibilityLabel("Settings")
         let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel))
         cancelButton.controlSize = .large
+        glassify(cancelButton)
         cancelButton.keyEquivalent = "\u{1b}"
         applyButton = NSButton(title: "Apply Icon", target: self, action: #selector(applySelected))
         applyButton.controlSize = .large
+        glassify(applyButton, tint: .controlAccentColor)
         applyButton.keyEquivalent = "\r"
         applyButton.isEnabled = false
 
         let left = NSStackView(views: [settingsButton, chooseButton, removeButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
-        for v in [header, colourStack, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
+        for v in [header, tagHolder, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1490,10 +1608,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             folderIcon.heightAnchor.constraint(equalToConstant: 48),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: colourStack.leadingAnchor, constant: -16),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: tagHolder.leadingAnchor, constant: -16),
             // The Tag picker sits in the header so it's there on every tab.
-            colourStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            colourStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
+            tagHolder.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            tagHolder.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
             searchField.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
@@ -1545,6 +1663,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         currentTab = tab
         UserDefaults.standard.set(tab, forKey: "lastTab")
         for pill in tabPills { pill.isOn = pill.tag == tab }
+        tabTrack.moveIndicator(animated: true)
         showOptions(for: tab)
         collectionView.deselectAll(nil)
         collectionView.reloadData()
@@ -1955,6 +2074,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         settings.smart = sender === smartPill
         smartPill.isOn = settings.smart
         exactPill.isOn = !settings.smart
+        modeTrack.moveIndicator(animated: true)
         settings.save()
         runSearch(immediately: true)
     }
