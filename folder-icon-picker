@@ -7,16 +7,17 @@
 #   folder-icon-picker <folder>...      open the picker for these folders
 #   folder-icon-picker --apply <image> <folder>... | --remove <folder>... | --suggest <folder>
 set -euo pipefail
+SELF="${0:A}"   # this script (inside functions $0 is the function name)
 
 # Homebrew replaces this with the formula's stable opt prefix; otherwise use this script's folder.
 SHARE="@@SHARE@@"
-[[ $SHARE == @@*@@ ]] && SHARE="${0:A:h}"
+[[ $SHARE == @@*@@ ]] && SHARE="${SELF:h}"
 
 LINKED_APP="$HOME/Applications/Folder Icon Picker.app"
 WORKFLOW_NAME="Set Folder Icon.workflow"
 SERVICE_KEY='"(null) - Set Folder Icon… - runWorkflowAsService"'
 
-usage() { sed -n '3,8p' "${0:A}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '4,8p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 setup() {
   local source="$SHARE/Folder Icon Picker.app" copy=0
