@@ -19,17 +19,28 @@ Double-click an icon, or select it and press Return, to apply it. **Remove Icon*
 
 ## Install
 
+### With Homebrew
+
+```bash
+brew install steve-hodgkiss/tap/folder-icon-picker
+folder-icon-picker setup
+```
+
+`setup` links the app into `~/Applications` and adds the Quick Action to Finder. Run it once; `brew upgrade` keeps the app up to date. To remove everything, run `folder-icon-picker unsetup`, then `brew uninstall folder-icon-picker`.
+
+### From source
+
 ```bash
 git clone https://github.com/steve-hodgkiss/folder-icon-picker.git
 cd folder-icon-picker
 ./install.sh
 ```
 
-This builds `~/Applications/Folder Icon Picker.app` and installs the **Set Folder Icon…** Quick Action into `~/Library/Services`. No admin password is needed. The app is built on your own Mac, so macOS doesn't block it as an unknown download.
+Either way, this builds `~/Applications/Folder Icon Picker.app` and installs the **Set Folder Icon…** Quick Action into `~/Library/Services`. No admin password is needed. The app is built on your own Mac, so macOS doesn't block it as an unknown download.
 
 If the Quick Action doesn't show up, relaunch Finder (Option-right-click Finder in the Dock → Relaunch). You can also tick it in Finder under right-click → **Quick Actions → Customise…**.
 
-To update, run `git pull && ./install.sh`.
+To update a source install, run `git pull && ./install.sh`.
 
 ### macOSicons API key
 
@@ -40,12 +51,13 @@ The first time you search, click **API Key** and paste your key. You get one fro
 ## Command line
 
 ```bash
-FolderIconPicker --apply <image> <folder>...   # set without the window
-FolderIconPicker --remove <folder>...          # restore default icon
-FolderIconPicker --suggest <folder>            # print Apple Intelligence ideas
+folder-icon-picker <folder>...                   # open the picker
+folder-icon-picker --apply <image> <folder>...   # set without the window
+folder-icon-picker --remove <folder>...          # restore default icon
+folder-icon-picker --suggest <folder>            # print Apple Intelligence ideas
 ```
 
-(Binary: `~/Applications/Folder Icon Picker.app/Contents/MacOS/FolderIconPicker`)
+From a source checkout, run it as `./folder-icon-picker`.
 
 ## Security
 
@@ -63,7 +75,8 @@ FolderIconPicker --suggest <folder>            # print Apple Intelligence ideas
 ## Uninstall
 
 ```bash
-rm -rf ~/Applications/"Folder Icon Picker.app" ~/Library/Services/"Set Folder Icon.workflow"
+folder-icon-picker unsetup          # or ./folder-icon-picker unsetup from the source folder
+brew uninstall folder-icon-picker   # Homebrew installs only
 security delete-generic-password -s FolderIconPicker -a macosicons-api-key   # saved API key
 ```
 
