@@ -329,23 +329,8 @@ enum TagColours {
     static func colour(for name: String) -> FolderColour {
         if let raw = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int])?[name],
            let c = FolderColour(rawValue: raw) { return c }
-        if let raw = finderColours[name], let c = FolderColour(rawValue: raw) { return c }
         return FolderColour(name: name) ?? .none
     }
-    /// Tag colours from Finder's synced settings, where older macOS versions keep them
-    /// (values → FinderTagDict → value → FinderTags: n = name, l = colour). Missing on newer macOS.
-    static let finderColours: [String: Int] = {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/SyncedPreferences/com.apple.finder.plist")
-        guard let data = try? Data(contentsOf: url),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let values = plist["values"] as? [String: Any],
-              let dict = (values["FinderTagDict"] as? [String: Any])?["value"] as? [String: Any],
-              let tags = dict["FinderTags"] as? [[String: Any]] else { return [:] }
-        var result: [String: Int] = [:]
-        for tag in tags { if let n = tag["n"] as? String { result[n] = (tag["l"] as? Int) ?? 0 } }
-        return result
-    }()
     static func set(_ colour: FolderColour, for name: String) {
         var all = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
         all[name] = colour.rawValue
