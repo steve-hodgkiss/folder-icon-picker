@@ -5,7 +5,7 @@
 #   folder-icon-picker setup --copy APP same, copying APP instead of linking (used by install.sh)
 #   folder-icon-picker unsetup          remove them again (keeps your icons and API key)
 #   folder-icon-picker <folder>...      open the picker for these folders
-#   folder-icon-picker --apply <image> <folder>... | --remove <folder>... | --suggest <folder>
+#   folder-icon-picker --apply <image> | --symbol <name> | --emoji <emoji> [--colour <c>] <folder>... | --remove | --suggest
 set -euo pipefail
 SELF="${0:A}"   # this script (inside functions $0 is the function name)
 

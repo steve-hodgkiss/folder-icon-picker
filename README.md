@@ -3,6 +3,7 @@
 Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and pick an icon. You can choose from:
 
 - **Your Library:** the icons in *iCloud Drive/Mac Icons*, matched by file name.
+- **Symbols & Emoji:** an SF Symbol or emoji on a standard folder, in any Finder colour: the same look as Finder's Customise Folder. Suggestions come from the macOS SF Symbols index and Apple Intelligence, for the folder name or whatever you type. Pick a colour in the **Colour** row; the previews show the result.
 - **macOSicons:** a live search of macosicons.com. Any icon you pick is saved into *Mac Icons*, so your library grows.
 - **Ideas:** Apple Intelligence (on-device) reads the folder name and suggests search terms. Click one to search for it.
 
@@ -13,6 +14,12 @@ Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and 
 - **Filters:** **macOS only** (on by default; hides iOS icons), **Liquid Glass**, **Dark** and **Official** (apps' own, unaltered icons). Your choices are remembered.
 - **Credit:** each result shows its designer (or "Official") and download count. Hover for details. Right-click for the designer's page, a search for that name, or Show in Finder for library icons.
 - **Saving your allowance:** online search starts after you pause typing, and only for 3 or more letters. Repeat searches in the same window are free, because results are kept. Once the monthly allowance is used up, the app says so and keeps searching your library only.
+
+### Symbols, emoji and colour
+
+macOS 26 stores these settings in an extended attribute on the folder (`com.apple.icon.folder#S`, e.g. `{"sym":"car.fill"}` or `{"emoji":"🍕"}`), plus the folder's "custom icon" flag. The colour comes from Finder's colour tags, so choosing **Red** adds the Red tag and removes any other colour tag. Your other tags are kept. Apple doesn't document this format, so a future macOS could change it. Older Macs, and copies made without extended attributes, show a plain folder.
+
+Applying a symbol or emoji replaces any image icon, and applying an image replaces the symbol or emoji. **Remove Icon** removes either kind but leaves tags alone, so a colour tag keeps colouring the folder until you remove that tag in Finder.
 
 Double-click an icon, or select it and press Return, to apply it. **Remove Icon** restores the standard folder look. **Choose File…** lets you use any image. You can select several folders at once.
 
@@ -61,8 +68,10 @@ The first time you search, click **API Key** and paste your key. You get one fro
 ```bash
 folder-icon-picker <folder>...                   # open the picker
 folder-icon-picker --apply <image> <folder>...   # set without the window
+folder-icon-picker --symbol car.fill [--colour red] <folder>...   # SF Symbol on the folder
+folder-icon-picker --emoji 🍕 [--colour green] <folder>...        # emoji on the folder
 folder-icon-picker --remove <folder>...          # restore default icon
-folder-icon-picker --suggest <folder>            # print Apple Intelligence ideas
+folder-icon-picker --suggest <folder> [search]   # print Apple Intelligence ideas, symbols and emoji
 ```
 
 From a source checkout, run it as `./folder-icon-picker`.
@@ -77,7 +86,8 @@ From a source checkout, run it as `./folder-icon-picker`.
 - **Images are checked before use.** Each image is identified by its first bytes and must decode with sensible dimensions (at most 4096 px). Anything else is discarded, never saved.
 - **Saved files stay in Mac Icons.** Names from the internet are cleaned up. Files are written only inside *Mac Icons*, never overwrite an existing file and never follow links.
 - **Only real folders are accepted.** App bundles and other packages, system locations and relative paths are refused.
-- **Apple Intelligence output** is filtered to short plain words and only ever used as search text.
+- **Apple Intelligence output** is filtered to short plain words and only ever used as search text. Symbol names it suggests are checked against the system, emoji must be a single real emoji, and library picks must match real file names.
+- **Symbol, emoji and colour settings** are written as fixed JSON and tag data, never with text taken straight from the model or the web. Previews are drawn from scratch folders in the app's own temporary folder, which is removed when the app quits.
 - **The app is built with the hardened runtime**, which blocks code injection.
 
 ## Uninstall

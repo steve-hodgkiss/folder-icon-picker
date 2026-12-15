@@ -168,6 +168,7 @@ func validFolders(_ paths: [String]) -> [URL] {
 func setIcon(_ image: NSImage?, on folders: [URL]) -> [String] {
     var failures: [String] = []
     for folder in folders {
+        clearDecoration(on: folder)   // an image icon (or removing the icon) replaces any symbol or emoji
         if NSWorkspace.shared.setIcon(image, forFile: folder.path, options: []) {
             NSWorkspace.shared.noteFileSystemChanged(folder.path)
         } else {
@@ -175,6 +176,156 @@ func setIcon(_ image: NSImage?, on folders: [URL]) -> [String] {
         }
     }
     return failures
+}
+
+// MARK: - Symbol & emoji folders (the same settings as Finder's Customise Folder)
+//
+// macOS 26 stores these in an extended attribute, com.apple.icon.folder#S, holding JSON such as
+// {"sym":"car.fill"} or {"emoji":"🍕"}, plus the "has custom icon" Finder flag. The folder's colour
+// comes from its colour tag. None of this is a documented API, so a future macOS could change it.
+
+struct FolderDecoration: Hashable {
+    enum Kind: String { case sym, emoji }
+    let kind: Kind
+    let value: String
+
+    /// Only real SF Symbol names (checked against the system) and single emoji are accepted.
+    init?(symbol name: String) {
+        let name = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard (1...60).contains(name.count),
+              name.unicodeScalars.allSatisfy({ CharacterSet.lowercaseLetters.union(.decimalDigits).union(CharacterSet(charactersIn: ".")).contains($0) && $0.isASCII }),
+              NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil else { return nil }
+        kind = .sym; value = name
+    }
+    init?(emoji text: String) {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard text.count == 1, text.unicodeScalars.count <= 12,
+              let first = text.unicodeScalars.first, first.properties.isEmoji,
+              first.properties.isEmojiPresentation || text.unicodeScalars.contains("\u{FE0F}") else { return nil }
+        kind = .emoji; value = text
+    }
+    /// A symbol name, preferring the filled style Finder uses (e.g. "car" → "car.fill").
+    static func bestSymbol(_ name: String) -> FolderDecoration? {
+        FolderDecoration(symbol: name.hasSuffix(".fill") ? name : name + ".fill") ?? FolderDecoration(symbol: name)
+    }
+    /// "car.fill" for symbols; the Unicode name ("Slice of pizza") for emoji.
+    var displayName: String {
+        guard kind == .emoji, let name = value.unicodeScalars.first?.properties.name else { return value }
+        let lower = name.lowercased()
+        return lower.prefix(1).uppercased() + lower.dropFirst()
+    }
+    var json: Data { (try? JSONSerialization.data(withJSONObject: [kind.rawValue: value])) ?? Data() }
+}
+
+/// Finder's colour tags. The number is the tag's colour; the folder takes that colour.
+enum FolderColour: Int, CaseIterable {
+    case none = 0, grey, green, purple, blue, yellow, red, orange
+    var name: String { ["None", "Grey", "Green", "Purple", "Blue", "Yellow", "Red", "Orange"][rawValue] }
+    var color: NSColor { [.secondaryLabelColor, .systemGray, .systemGreen, .systemPurple, .systemBlue, .systemYellow, .systemRed, .systemOrange][rawValue] }
+    init?(name: String) {
+        guard let c = FolderColour.allCases.first(where: { $0.name.lowercased() == name.lowercased() || (name.lowercased() == "gray" && $0 == .grey) }) else { return nil }
+        self = c
+    }
+}
+
+let decorationAttribute = "com.apple.icon.folder#S"
+let finderInfoAttribute = "com.apple.FinderInfo"
+let tagsAttribute = "com.apple.metadata:_kMDItemUserTags"
+
+func readAttribute(_ name: String, of url: URL) -> Data? {
+    let size = getxattr(url.path, name, nil, 0, 0, 0)
+    guard size > 0, size <= 65_536 else { return nil }
+    var data = Data(count: size)
+    let read = data.withUnsafeMutableBytes { getxattr(url.path, name, $0.baseAddress, size, 0, 0) }
+    return read == size ? data : nil
+}
+@discardableResult
+func writeAttribute(_ name: String, _ data: Data, to url: URL) -> Bool {
+    data.withUnsafeBytes { setxattr(url.path, name, $0.baseAddress, data.count, 0, 0) } == 0
+}
+
+/// Set or clear the classic "has custom icon" Finder flag, keeping the rest of FinderInfo.
+func setCustomIconFlag(_ on: Bool, on url: URL) -> Bool {
+    var info = readAttribute(finderInfoAttribute, of: url) ?? Data(count: 32)
+    guard info.count == 32 else { return false }
+    if on { info[8] |= 0x04 } else { info[8] &= ~0x04 }
+    if info.allSatisfy({ $0 == 0 }) { removexattr(url.path, finderInfoAttribute, 0); return true }
+    return writeAttribute(finderInfoAttribute, info, to: url)
+}
+
+/// Remove a symbol or emoji set by Finder or by us. Leaves image icons and tags alone.
+func clearDecoration(on url: URL) {
+    guard readAttribute(decorationAttribute, of: url) != nil else { return }
+    removexattr(url.path, decorationAttribute, 0)
+    _ = setCustomIconFlag(false, on: url)
+}
+
+/// Give a folder a Finder colour by swapping its colour tag (Grey, Green, …). Other tags are kept.
+func setColourTag(_ colour: FolderColour, on url: URL) -> Bool {
+    var tags: [String] = []
+    if let data = readAttribute(tagsAttribute, of: url),
+       let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String] {
+        tags = list
+    }
+    let colourNames = Set(FolderColour.allCases.dropFirst().map { $0.name.lowercased() } + ["gray"])
+    tags.removeAll { colourNames.contains(String($0.split(separator: "\n").first ?? "").lowercased()) }
+    if colour != .none { tags.append("\(colour.name)\n\(colour.rawValue)") }
+    if tags.isEmpty { removexattr(url.path, tagsAttribute, 0); return true }
+    guard let data = try? PropertyListSerialization.data(fromPropertyList: tags, format: .binary, options: 0) else { return false }
+    return writeAttribute(tagsAttribute, data, to: url)
+}
+
+/// Show a symbol or emoji on folders, like Finder's Customise Folder. Any image icon is removed first.
+/// `colour` nil leaves the folders' tags as they are.
+@discardableResult
+func decorate(_ folders: [URL], with decoration: FolderDecoration, colour: FolderColour?) -> [String] {
+    var failures: [String] = []
+    for folder in folders {
+        if readAttribute("com.apple.ResourceFork", of: folder) != nil || FileManager.default.fileExists(atPath: folder.appendingPathComponent("Icon\r").path) {
+            NSWorkspace.shared.setIcon(nil, forFile: folder.path, options: [])   // an image icon would hide the symbol
+        }
+        let ok = writeAttribute(decorationAttribute, decoration.json, to: folder)
+            && setCustomIconFlag(true, on: folder)
+            && (colour.map { setColourTag($0, on: folder) } ?? true)
+        if ok { NSWorkspace.shared.noteFileSystemChanged(folder.path) } else { failures.append(folder.lastPathComponent) }
+    }
+    return failures
+}
+
+/// Previews drawn by macOS itself: a scratch folder is given the same settings, and its icon is captured.
+@MainActor
+enum DecorationPreviews {
+    static let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("FolderIconPicker-previews-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+    static var counter = 0
+
+    static func image(for decoration: FolderDecoration, colour: FolderColour) -> NSImage? {
+        counter += 1   // a new folder each time, so macOS never shows a cached icon
+        let folder = dir.appendingPathComponent("p\(counter)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+              decorate([folder], with: decoration, colour: colour).isEmpty else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: folder.path)
+        let size = NSSize(width: 256, height: 256)
+        let image = NSImage(size: size)   // draw now, so the preview doesn't depend on the scratch folder
+        image.lockFocus()
+        icon.draw(in: NSRect(origin: .zero, size: size))
+        image.unlockFocus()
+        try? FileManager.default.removeItem(at: folder)
+        return image
+    }
+    static func cleanUp() { try? FileManager.default.removeItem(at: dir) }
+
+    /// Remove preview folders left by earlier runs that didn't quit normally (their process is gone).
+    static func removeStale() {
+        let temp = FileManager.default.temporaryDirectory
+        for url in (try? FileManager.default.contentsOfDirectory(at: temp, includingPropertiesForKeys: nil)) ?? [] {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("FolderIconPicker-previews-"),
+                  let pid = Int32(name.dropFirst("FolderIconPicker-previews-".count)),
+                  pid != ProcessInfo.processInfo.processIdentifier, kill(pid, 0) != 0 else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
 }
 
 /// Turn a folder name like "01 - Projects_2025" into a search term like "Projects".
@@ -252,6 +403,116 @@ func suggestSearchTerms(for folder: URL, searchedFor query: String? = nil) async
     return []
 }
 
+/// The SF Symbols keyword index that ships with macOS (the same data behind SF Symbols search),
+/// read once. Maps each symbol name to its search keywords.
+let symbolKeywords: [String: [String]] = {
+    let dir = URL(fileURLWithPath: "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources")
+    func load(_ name: String) -> Any? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)), data.count < 20_000_000 else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil)
+    }
+    // Every symbol name (name_availability), plus extra keywords for those that have them (symbol_search).
+    var index: [String: [String]] = [:]
+    if let all = (load("name_availability.plist") as? [String: Any])?["symbols"] as? [String: Any] {
+        for name in all.keys { index[name] = [] }
+    }
+    if let keywords = load("symbol_search.plist") as? [String: [String]] {
+        for (name, words) in keywords { index[name] = words }
+    }
+    return index
+}()
+
+/// Find SF Symbols for some words, best first: a word in the symbol's own name beats a keyword match,
+/// filled and simpler symbols (no badges, slashes or frames) are preferred.
+func findSymbols(for words: [String], limit: Int = 10) -> [FolderDecoration] {
+    // Style words in symbol names ("spoon.fill") say nothing about the subject.
+    let styleWords: Set<String> = ["fill", "circle", "square", "rectangle", "slash", "badge", "and", "the", "left", "right",
+                                   "up", "down", "front", "rear", "side", "top", "bottom", "with", "for", "symbol", "icon", "folder"]
+    var seenWords = Set<String>()
+    let wanted = words.map { stem($0.lowercased()) }
+        .filter { $0.count >= 3 && !styleWords.contains($0) && seenWords.insert($0).inserted }
+    guard !wanted.isEmpty else { return [] }
+    let fussy = ["badge", "slash", "circle", "square", "rectangle", "app", "trianglebadge", "dashed", "hi", "ar", "he", "ja", "ko", "th", "zh", "rtl"]
+    var scored: [(String, Int)] = []
+    for (name, keywords) in symbolKeywords {
+        let parts = name.split(separator: ".").map(String.init)
+        guard parts.count <= 4 else { continue }   // long names are niche variants
+        var score = 0
+        for (rank, word) in wanted.enumerated() {
+            let weight = max(1, 6 - rank)   // earlier words matter more
+            if parts.first.map({ stem($0) == word }) == true { score += 10 * weight }
+            else if parts.contains(where: { stem($0) == word }) { score += 6 * weight }
+            else if keywords.contains(where: { stem($0) == word }) { score += 2 * weight }
+        }
+        guard score > 0 else { continue }
+        if parts.last == "fill" { score += 3 }
+        score -= parts.filter { fussy.contains($0) }.count * 6 + parts.count * 3
+        scored.append((name, score))
+    }
+    var seen = Set<String>(), perFamily: [String: Int] = [:]
+    return scored.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
+        .compactMap { pair -> FolderDecoration? in
+            // Show one style per symbol (preferring filled), and at most two of a family (photo, photo.stack…).
+            let base = pair.0.hasSuffix(".fill") ? String(pair.0.dropLast(5)) : pair.0
+            let family = String(base.split(separator: ".").first ?? "")
+            guard perFamily[family, default: 0] < 2, seen.insert(base).inserted else { return nil }
+            perFamily[family, default: 0] += 1
+            return FolderDecoration.bestSymbol(base)
+        }
+        .prefix(limit).map { $0 }
+}
+
+/// SF Symbols and emoji for a folder (or a typed search). Every symbol is checked against the
+/// system and every emoji validated, so made-up names are dropped.
+func suggestDecorations(for folder: URL?, searchedFor query: String?) async -> [FolderDecoration] {
+    var symbols: [FolderDecoration] = [], emoji: [FolderDecoration] = []
+    let subject = query.flatMap { cleanText($0, max: 100) } ?? folder.map { searchTerm(for: $0) } ?? ""
+    // Words to look up in the SF Symbols index: the search itself first, then Apple Intelligence's.
+    var words = subject.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    for ch in subject { if let d = FolderDecoration(emoji: String(ch)) { emoji.append(d) } }
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *), !subject.isEmpty {
+        let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+        if case .available = model.availability {
+            let session = LanguageModelSession(model: model, instructions: """
+                You suggest icons for a folder on a Mac. Reply in exactly two lines:
+                symbols: 10 Apple SF Symbols names that picture the subject, separated by commas (for example car.fill, fork.knife, house.fill)
+                emoji: 6 emoji that picture the subject, separated by spaces
+                The symbols line may use plain object words instead (for example car, fork, knife, house).
+                """)
+            let prompt = query != nil ? "Search: \(subject)" : "Folder name: \(subject)"
+            if let reply = try? await session.respond(to: prompt) {
+                if ProcessInfo.processInfo.environment["FIP_DEBUG"] != nil { print("raw:", reply.content) }
+                for line in reply.content.split(separator: "\n") {
+                    let lower = line.lowercased()
+                    let body = line.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+                    if lower.hasPrefix("symbols") {
+                        for name in body.split(whereSeparator: { $0 == "," || $0 == " " }) {
+                            let name = String(name).trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: ".")))
+                            if let d = FolderDecoration.bestSymbol(name) { symbols.append(d) }   // a real symbol name
+                            words += name.lowercased().split(separator: ".").map(String.init)      // and its words
+                        }
+                    }
+                }
+                // Emoji can turn up on any line (the model sometimes drops the "emoji:" label).
+                for ch in reply.content { if let d = FolderDecoration(emoji: String(ch)) { emoji.append(d) } }
+            }
+        }
+    }
+    #endif
+    // The Ideas words (everyday nouns like "fork", "dish") find symbols reliably too.
+    if let folder { words += await suggestSearchTerms(for: folder, searchedFor: query).flatMap { $0.lowercased().split(separator: " ").map(String.init) } }
+    // Index matches for the search words come first, then the model's own valid names.
+    symbols = findSymbols(for: Array(subject.lowercased().split(separator: " ").map(String.init)), limit: 4)
+        + symbols + findSymbols(for: words, limit: 12)
+    if symbols.isEmpty && emoji.isEmpty {
+        symbols = ["folder.fill", "star.fill", "heart.fill", "doc.fill", "photo.fill", "music.note", "house.fill", "briefcase.fill"]
+            .compactMap { FolderDecoration(symbol: $0) }
+    }
+    var seen = Set<FolderDecoration>()
+    return (symbols.prefix(10) + emoji.prefix(6)).filter { seen.insert($0).inserted }
+}
+
 func parseTerms(_ text: String) -> [String] {
     var seen = Set<String>()
     let allowed = CharacterSet.alphanumerics.union(.whitespaces).union(CharacterSet(charactersIn: "&'-"))
@@ -310,6 +571,7 @@ enum APIKey {
 enum IconSource {
     case local(URL)
     case remote(icns: URL, thumbnail: URL?)
+    case decoration(FolderDecoration)
 }
 
 final class Candidate {
@@ -902,6 +1164,13 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     static let minimumOnlineQueryLength = 3
     var applyButton: NSButton!
     var library: [Candidate] = []
+    /// SF Symbols and emoji for the folder or search (middle section), and the colour to give the folder.
+    var decorations: [Candidate] = []
+    var decorationsQuery: String??
+    var decorationsTask: Task<Void, Never>?
+    var colour: FolderColour = .none
+    var colourPills: [Pill] = []
+    let colourRow = NSStackView()
     var remote: [Candidate] = []
     var generation = 0
     var searchTask: Task<Void, Never>?
@@ -919,12 +1188,13 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         return key
     }
 
-    static let sectionTitles = ["Your Library", "macOSicons"]
-    static let sectionSymbols = ["icloud", "globe"]
+    static let sectionTitles = ["Your Library", "Symbols & Emoji", "macOSicons"]
+    static let sectionSymbols = ["icloud", "face.smiling", "globe"]
+    static let remoteSection = 2
 
     init(folders: [URL]) {
         self.folders = folders
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 700),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 740),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -938,9 +1208,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         searchField.stringValue = folders.first.map(searchTerm(for:)) ?? ""
         runSearch(immediately: true)
         loadSuggestions()
+        loadDecorations(for: nil)
     }
 
-    func candidates(in section: Int) -> [Candidate] { section == 0 ? library : remote }
+    func candidates(in section: Int) -> [Candidate] { [library, decorations, remote][section] }
 
     // MARK: Layout
 
@@ -971,7 +1242,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         header.spacing = 12
 
         // Search
-        searchField.placeholderString = "Search your library and macOSicons"
+        searchField.placeholderString = "Search your library, symbols & emoji, and macOSicons"
         searchField.controlSize = .large
         searchField.font = .systemFont(ofSize: 15)
         searchField.delegate = self
@@ -1011,6 +1282,20 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         suggestionRow.orientation = .horizontal
         suggestionRow.alignment = .centerY
         suggestionRow.spacing = 6
+
+        // Colour, for symbol and emoji folders (Finder colours folders by their colour tag).
+        colourPills = FolderColour.allCases.map { c in
+            let pill = Pill(c.name, symbolName: c == .none ? "circle.slash" : "circle.fill", tint: c.color,
+                            isOn: c == colour, target: self, action: #selector(colourChanged(_:)))
+            pill.tag = c.rawValue
+            pill.toolTip = c == .none ? "Keep the folder’s current colour"
+                : "Colour the folder \(c.name.lowercased()) (adds Finder’s \(c.name) tag). Applies to symbols and emoji."
+            return pill
+        }
+        colourRow.setViews([rowLabel("Colour", symbolName: "paintpalette.fill", tint: .systemPink)] + colourPills, in: .leading)
+        colourRow.orientation = .horizontal
+        colourRow.alignment = .centerY
+        colourRow.spacing = 6
 
         // Grid
         let layout = NSCollectionViewFlowLayout()
@@ -1075,7 +1360,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         let left = NSStackView(views: [chooseButton, removeButton, keyButton])
         let right = NSStackView(views: [cancelButton, applyButton])
 
-        for v in [header, searchField, filterRow, suggestionRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
+        for v in [header, searchField, filterRow, suggestionRow, colourRow, gridBackground, scroll, emptyLabel, status, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1101,7 +1386,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             suggestionRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
             suggestionRow.heightAnchor.constraint(equalToConstant: 26),
 
-            gridBackground.topAnchor.constraint(equalTo: suggestionRow.bottomAnchor, constant: 12),
+            colourRow.topAnchor.constraint(equalTo: suggestionRow.bottomAnchor, constant: 8),
+            colourRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
+            colourRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
+            colourRow.heightAnchor.constraint(equalToConstant: 26),
+
+            gridBackground.topAnchor.constraint(equalTo: colourRow.bottomAnchor, constant: 12),
             gridBackground.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             gridBackground.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
             scroll.topAnchor.constraint(equalTo: gridBackground.topAnchor, constant: 2),
@@ -1194,6 +1484,9 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 if query.count >= 3, query.lowercased() != self.ideasQuery, query.lowercased() != folderTerm {
                     self.loadSuggestions(for: query)
                 }
+                if query.count >= 2, query.lowercased() != folderTerm, self.decorationsQuery != .some(query.lowercased()) {
+                    self.loadDecorations(for: query)
+                }
             }
             if query.lowercased() != self.libraryPicksQuery { self.libraryPicks = [] }
             self.library = localCandidates(matching: query, smart: self.settings.smart, related: self.ideaTerms,
@@ -1270,13 +1563,44 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         library = localCandidates(matching: query, smart: settings.smart, related: ideaTerms, picks: libraryPicks)
         collectionView.reloadSections(IndexSet(integer: 0))
         updateApplyButton()
-        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty)
+        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty && decorations.isEmpty)
         for candidate in library { loadThumbnail(candidate) }
         // Keep the count at the start of the status line accurate.
         let old = "\(before) in your library", new = "\(library.count) in your library"
         if statusLabel.stringValue.hasPrefix(old) {
             statusLabel.stringValue = new + statusLabel.stringValue.dropFirst(old.count)
         }
+    }
+
+    /// Fill the Symbols & Emoji section for the folder name (nil) or a typed search.
+    func loadDecorations(for query: String?) {
+        decorationsTask?.cancel()
+        decorationsQuery = .some(query?.lowercased())
+        let folder = folders.first
+        decorationsTask = Task { @MainActor in
+            let found = await suggestDecorations(for: folder, searchedFor: query)
+            guard !Task.isCancelled, self.decorationsQuery == .some(query?.lowercased()) else { return }
+            self.decorations = found.map {
+                let c = Candidate(name: $0.displayName, detail: $0.kind == .sym ? "SF Symbol" : "Emoji \($0.value)", source: .decoration($0))
+                c.notes = [$0.kind == .sym ? "SF Symbol, like Finder’s Customise Folder" : "Emoji, like Finder’s Customise Folder",
+                           "Pick a colour in the Colour row"]
+                return c
+            }
+            self.collectionView.reloadSections(IndexSet(integer: 1))
+            self.emptyLabel.isHidden = !(self.library.isEmpty && self.remote.isEmpty && self.decorations.isEmpty)
+            for c in self.decorations { self.loadThumbnail(c) }
+        }
+    }
+
+    @objc func colourChanged(_ sender: Pill) {
+        colour = FolderColour(rawValue: sender.tag) ?? .none
+        for pill in colourPills { pill.isOn = pill.tag == colour.rawValue }
+        // Redraw the symbol and emoji previews in the new colour.
+        let selected = collectionView.selectionIndexPaths
+        for c in decorations { c.image = nil; c.loading = false }
+        collectionView.reloadSections(IndexSet(integer: 1))
+        collectionView.selectionIndexPaths = selected
+        for c in decorations { loadThumbnail(c) }
     }
 
     /// Ask Apple Intelligence (on this Mac) which library icons suit the search, then add them.
@@ -1309,15 +1633,15 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     func reload(onlyRemote: Bool = false) {
         if onlyRemote {
-            collectionView.reloadSections(IndexSet(integer: 1))
+            collectionView.reloadSections(IndexSet(integer: Self.remoteSection))
         } else {
             collectionView.reloadData()
         }
         updateApplyButton()
         let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         emptyLabel.stringValue = query.isEmpty ? "Your Mac Icons folder is empty" : "No icons match “\(query)”"
-        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty)
-        for candidate in library + remote { loadThumbnail(candidate) }
+        emptyLabel.isHidden = !(library.isEmpty && remote.isEmpty && decorations.isEmpty)
+        for candidate in library + decorations + remote { loadThumbnail(candidate) }
     }
 
     func setStatus(_ text: String, busy: Bool) {
@@ -1338,9 +1662,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                    (200..<300).contains(status) {
                     image = safeImage(from: data)
                 }
+            case .decoration(let decoration):
+                image = DecorationPreviews.image(for: decoration, colour: self.colour)
             }
             candidate.image = image ?? NSWorkspace.shared.icon(for: .folder)
-            for section in 0...1 {
+            for section in 0...2 {
                 if let index = self.candidates(in: section).firstIndex(where: { $0 === candidate }),
                    let item = self.collectionView.item(at: IndexPath(item: index, section: section)) as? IconItem {
                     item.setImage(candidate.image, animated: true)
@@ -1351,7 +1677,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     // MARK: Collection view
 
-    func numberOfSections(in cv: NSCollectionView) -> Int { 2 }
+    func numberOfSections(in cv: NSCollectionView) -> Int { 3 }
 
     func collectionView(_ cv: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         candidates(in: section).count
@@ -1416,9 +1742,11 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         updateApplyButton()
         let menu = NSMenu()
         menu.addItem(withTitle: "Apply Icon", action: #selector(applySelected), keyEquivalent: "").target = self
-        let search = menu.addItem(withTitle: "Search for “\(candidate.name)”", action: #selector(searchForCandidate(_:)), keyEquivalent: "")
-        search.target = self
-        search.representedObject = candidate.name
+        if case .decoration = candidate.source {} else {
+            let search = menu.addItem(withTitle: "Search for “\(candidate.name)”", action: #selector(searchForCandidate(_:)), keyEquivalent: "")
+            search.target = self
+            search.representedObject = candidate.name
+        }
         if let url = candidate.designerURL {
             menu.addItem(.separator())
             let open = menu.addItem(withTitle: "Open Designer’s Page (\(url.host ?? ""))", action: #selector(openDesignerPage(_:)), keyEquivalent: "")
@@ -1480,6 +1808,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                     }
                     _ = try saveToLibrary(data, name: candidate.name, kind: kind)
                     try self.apply(image)
+                case .decoration(let decoration):
+                    let failures = decorate(self.folders, with: decoration, colour: self.colour == .none ? nil : self.colour)
+                    guard failures.isEmpty else { throw AppError("Couldn’t set the icon on: \(failures.joined(separator: ", "))") }
+                    NSApp.terminate(nil)
                 }
             } catch {
                 self.setStatus(error.localizedDescription, busy: false)
@@ -1561,6 +1893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
+        DecorationPreviews.removeStale()
         var folders = initialFolders
         if folders.isEmpty {
             NSApp.activate(ignoringOtherApps: true)
@@ -1577,6 +1910,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         picker = PickerController(folders: folders)
         picker?.show()
     }
+
+    func applicationWillTerminate(_ notification: Notification) { DecorationPreviews.cleanUp() }
 
     func makeMenu() -> NSMenu {
         let main = NSMenu()
@@ -1619,12 +1954,33 @@ case "--remove":
     let folders = validFolders(Array(args.dropFirst()))
     guard !folders.isEmpty else { fail("No valid folders given.") }
     exit(setIcon(nil, on: folders).isEmpty ? 0 : 1)
+case "--symbol", "--emoji":
+    // --symbol car.fill [--colour red] <folder>...   or   --emoji 🍕 [--colour red] <folder>...
+    guard args.count >= 3 else { fail("Usage: \(args[0]) <\(args[0] == "--symbol" ? "SF Symbol name" : "emoji")> [--colour <colour>] <folder>...") }
+    guard let decoration = args[0] == "--symbol" ? FolderDecoration(symbol: args[1]) : FolderDecoration(emoji: args[1]) else {
+        fail(args[0] == "--symbol" ? "“\(args[1])” isn’t an SF Symbol on this Mac." : "“\(args[1])” isn’t a single emoji.")
+    }
+    var rest = Array(args.dropFirst(2))
+    var colour: FolderColour?
+    if rest.first == "--colour" || rest.first == "--color" {
+        guard rest.count >= 2, let c = FolderColour(name: rest[1]) else {
+            fail("Colours: " + FolderColour.allCases.map { $0.name.lowercased() }.joined(separator: ", "))
+        }
+        colour = c == .none ? nil : c
+        rest.removeFirst(2)
+    }
+    let folders = validFolders(rest)
+    guard !folders.isEmpty else { fail("No valid folders given.") }
+    exit(decorate(folders, with: decoration, colour: colour).isEmpty ? 0 : 1)
 case "--suggest":
-    guard args.count == 2 else { fail("Usage: --suggest <folder>") }
+    guard (2...3).contains(args.count) else { fail("Usage: --suggest <folder> [search]") }
     let folder = URL(fileURLWithPath: args[1])
     Task {
         let terms = await suggestSearchTerms(for: folder)
         print(terms.isEmpty ? "(no suggestions – Apple Intelligence unavailable?)" : terms.joined(separator: ", "))
+        let decorations = await suggestDecorations(for: folder, searchedFor: args.count > 2 ? args[2] : nil)
+        print("Symbols: " + decorations.filter { $0.kind == .sym }.map(\.value).joined(separator: ", "))
+        print("Emoji: " + decorations.filter { $0.kind == .emoji }.map(\.value).joined(separator: " "))
         exit(0)
     }
     dispatchMain()
