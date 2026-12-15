@@ -2093,9 +2093,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.directoryURL = iconsDir
-        panel.prompt = "Use This Folder"
-        panel.message = "Choose the folder that holds your icons. Icons you pick from macOSicons are saved here too."
+        // Open one level up, with the current library selected, rather than inside it (which only
+        // shows a list of greyed-out icon files).
+        panel.directoryURL = iconsDir.deletingLastPathComponent()
+        panel.nameFieldStringValue = iconsDir.lastPathComponent
+        panel.prompt = "Use as Library"
+        panel.message = "Icon library folder"
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
             guard let folder = validFolders([url.path]).first else {
