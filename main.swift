@@ -1221,14 +1221,15 @@ func showAboutPanel() {
         if let link, let url = URL(string: link) { attrs[.link] = url }
         body.append(NSAttributedString(string: string, attributes: attrs))
     }
-    add("Choose folder icons from your own library, SF Symbols and emoji, or macosicons.com.\n")
-    add("github.com/steve-hodgkiss/folder-icon-picker", link: "https://github.com/steve-hodgkiss/folder-icon-picker")
-    add("\n\nIcon search by ")
+    add("Folder icons from your library, SF Symbols, emoji and macOSicons.\n\n")
     add("macOSicons", link: "https://macosicons.com")
-    add(". Not affiliated with macOSicons or Apple. Suggestions use Apple Intelligence on this Mac.\n")
-    add("MIT licence")
+    add(" powers the online search. Ideas come from Apple Intelligence, on this Mac.\n\n")
+    add("Source on GitHub", link: "https://github.com/steve-hodgkiss/folder-icon-picker")
+    add("  ·  MIT licence\n")
+    add("Not affiliated with Apple or macOSicons.")
     NSApp.activate(ignoringOtherApps: true)
-    NSApp.orderFrontStandardAboutPanel(options: [.credits: body])
+    // An empty build version stops the panel repeating the version in brackets.
+    NSApp.orderFrontStandardAboutPanel(options: [.credits: body, .version: ""])
 }
 
 // MARK: - Picker window
