@@ -3,7 +3,7 @@
 Right-click a folder in Finder → **Quick Actions → Set Folder Icon…** and pick an icon. One search box covers three tabs, each showing how many matches it has:
 
 - **Your Library:** the icons in *iCloud Drive/Mac Icons* (or another folder you choose in settings), matched by file name.
-- **Symbols & Emoji:** an SF Symbol or emoji on a standard folder, in any Finder colour: the same look as Finder's Customise Folder. Suggestions come from the macOS SF Symbols index and Apple Intelligence, for the folder name or whatever you type. Pick a tag with the **Tag** dots at the top of the window (hover to see the tag name); the previews show the result. The tag is added whatever icon you choose, but only symbol and emoji folders take its colour.
+- **Symbols & Emoji:** an SF Symbol or emoji on a standard folder, in any Finder colour: the same look as Finder's Customise Folder. Suggestions come from the macOS SF Symbols index and Apple Intelligence, for the folder name or whatever you type. Pick a tag with the **Tag** dots at the top of the window (hover to see the tag name); the previews show the result. The picker starts on the folder's current colour tag. Tags only change if you click a dot (**None** removes the colour tag). The tag is applied whatever icon you choose, but only symbol and emoji folders take its colour.
 - **macOSicons:** a live search of macosicons.com, made only while this tab is open, to save your monthly allowance. Any icon you pick is saved into your library folder, so your library grows.
 - **Ideas:** Apple Intelligence (on-device) reads the folder name and suggests search terms. Click one to search for it.
 

@@ -297,6 +297,21 @@ func setColourTag(_ colour: FolderColour, on url: URL) -> Bool {
     return writeAttribute(tagsAttribute, data, to: url)
 }
 
+/// The colour tag a folder already has (matched by name, e.g. "Orange", or your own spelling like
+/// "Grey"), or .none. Names are used rather than the stored colour number, which iCloud may rewrite.
+func currentColour(of url: URL) -> FolderColour {
+    guard let data = readAttribute(tagsAttribute, of: url),
+          let tags = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String] else { return .none }
+    for tag in tags {
+        let name = String(tag.split(separator: "\n").first ?? "").lowercased()
+        if let c = FolderColour.allCases.dropFirst().first(where: { $0.name.lowercased() == name || $0.tagName.lowercased() == name
+                                                                     || ($0 == .grey && name == "gray") }) {
+            return c
+        }
+    }
+    return .none
+}
+
 /// Show a symbol or emoji on folders, like Finder's Customise Folder. Any image icon is removed first.
 /// `colour` nil leaves the folders' tags as they are.
 @discardableResult
@@ -1070,7 +1085,7 @@ final class ColourDot: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 22).isActive = true
         heightAnchor.constraint(equalToConstant: 22).isActive = true
-        toolTip = colour == .none ? "No tag (leave the folder’s tags as they are)"
+        toolTip = colour == .none ? "No colour tag"
             : "\(colour.tagName) tag – also colours symbol and emoji folders"
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
@@ -1384,6 +1399,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     var decorationsQuery: String??
     var decorationsTask: Task<Void, Never>?
     var colour: FolderColour = .none
+    /// Tags are only changed if a Tag dot was clicked; otherwise folders keep the tags they have.
+    var tagTouched = false
     var colourDots: [ColourDot] = []
     /// Tabs: 0 Library, 1 Symbols & Emoji, 2 macOSicons. The grid shows only the current tab's list.
     var currentTab = min(max(UserDefaults.standard.integer(forKey: "lastTab"), 0), 2)
@@ -1505,7 +1522,10 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                              target: self, action: #selector(showFilters(_:)))
         filtersButton.toolTip = "Filter macOSicons results"
         colourDots = FolderColour.allCases.map { ColourDot($0, target: self, action: #selector(colourChanged(_:))) }
-        colourDots.first?.isOn = true
+        // Start from the tag the folder(s) already have, if they all share one.
+        let existing = Set(folders.map(currentColour(of:)))
+        colour = existing.count == 1 ? existing.first! : .none
+        for dot in colourDots { dot.isOn = dot.colour == colour }
         let colourLabel = NSTextField(labelWithString: "Tag")
         colourLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         colourLabel.textColor = .secondaryLabelColor
@@ -1945,6 +1965,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     @objc func colourChanged(_ sender: ColourDot) {
         colour = sender.colour
+        tagTouched = true
         for dot in colourDots { dot.isOn = dot.colour == colour }
         // Redraw the symbol and emoji previews in the new colour.
         let selected = collectionView.selectionIndexPaths
@@ -2153,7 +2174,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                     _ = try saveToLibrary(data, name: candidate.name, kind: kind)
                     try self.apply(image)
                 case .decoration(let decoration):
-                    let failures = decorate(self.folders, with: decoration, colour: self.colour == .none ? nil : self.colour)
+                    let failures = decorate(self.folders, with: decoration, colour: self.tagTouched ? self.colour : nil)
                     guard failures.isEmpty else { throw AppError("Couldn’t set the icon on: \(failures.joined(separator: ", "))") }
                     NSApp.terminate(nil)
                 }
@@ -2167,7 +2188,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func apply(_ image: NSImage) throws {
         var failures = setIcon(image, on: folders)
         // The tag goes on whatever the icon is; an image icon keeps its own look.
-        if colour != .none {
+        if tagTouched {
             for folder in folders where !setColourTag(colour, on: folder) { failures.append(folder.lastPathComponent) }
         }
         guard failures.isEmpty else { throw AppError("Couldn’t set the icon on: \(failures.joined(separator: ", "))") }
