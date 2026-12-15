@@ -318,7 +318,11 @@ func updateTags(on url: URL, adding: [String], removing: Set<String>) -> Bool {
 
 /// Your Finder tags, in Finder's order.
 func finderFavouriteTags() -> [String] {
-    ((CFPreferencesCopyAppValue("FavoriteTagNames" as CFString, "com.apple.finder" as CFString) as? [String]) ?? [])
+    // FIP_TAGS="Red,Orange" replaces them, for screenshots and testing.
+    if let override = ProcessInfo.processInfo.environment["FIP_TAGS"] {
+        return override.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+    return ((CFPreferencesCopyAppValue("FavoriteTagNames" as CFString, "com.apple.finder" as CFString) as? [String]) ?? [])
         .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
 }
 
@@ -1781,7 +1785,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     func updateLocalStatus() {
         switch currentTab {
         case 0: setStatus("\(library.count) in \(iconsDir.lastPathComponent)" + (settings.smart ? "  ·  Smart also finds related names" : ""), busy: false)
-        case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  pick a tag colour, then double-click to apply", busy: false)
+        case 1: setStatus("Symbols from macOS’s SF Symbols and Apple Intelligence  ·  double-click to apply", busy: false)
         default: break
         }
     }
@@ -2018,7 +2022,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             self.decorations = found.map {
                 let c = Candidate(name: $0.displayName, detail: $0.kind == .sym ? "SF Symbol" : "Emoji \($0.value)", source: .decoration($0))
                 c.notes = [$0.kind == .sym ? "SF Symbol “\($0.value)”" : "Emoji \($0.value)",
-                           "Choose a tag at the top right to colour it"]
+                           "Tags with a colour also colour the folder"]
                 return c
             }
             self.decorationsTask = nil
