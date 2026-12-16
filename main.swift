@@ -313,6 +313,13 @@ func setCustomIconFlag(_ on: Bool, on url: URL) -> Bool {
     return writeAttribute(finderInfoAttribute, info, to: url)
 }
 
+/// Whether a folder has its own icon: an image, or a symbol or emoji, set by Finder or by us.
+func hasCustomIcon(_ url: URL) -> Bool {
+    if let info = readAttribute(finderInfoAttribute, of: url), info.count == 32, info[8] & 0x04 != 0 { return true }
+    return readAttribute(decorationAttribute, of: url) != nil
+        || FileManager.default.fileExists(atPath: url.appendingPathComponent("Icon\r").path)
+}
+
 /// Remove a symbol or emoji set by Finder or by us. Leaves image icons and tags alone.
 func clearDecoration(on url: URL) {
     guard readAttribute(decorationAttribute, of: url) != nil else { return }
@@ -1833,6 +1840,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         removeButton.imagePosition = .noImage
         removeButton.attributedTitle = NSAttributedString(string: removeButton.title, attributes: [
             .foregroundColor: NSColor.systemRed, .font: removeButton.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)])
+        // Only offered when there's a custom icon to remove (on any of the chosen folders).
+        removeButton.isHidden = !folders.contains(where: hasCustomIcon)
         let settingsButton = NSButton(image: symbol("gearshape", size: 14) ?? NSImage(), target: self, action: #selector(showSettings(_:)))
         settingsButton.bezelStyle = .rounded
         settingsButton.controlSize = .large
