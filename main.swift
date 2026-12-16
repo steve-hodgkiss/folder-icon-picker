@@ -1625,10 +1625,13 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     let optionsRow = NSStackView()
     var modeTrack: SegmentTrack!
     var tabTrack: SegmentTrack!
-    var tagHolder: NSView!
-    var tagStack: NSStackView!
+    /// Header button that shows the selected tags and opens the tag list.
+    var tagsButton: NSButton!
+    let tagPopover = NSPopover()
     var filtersButton: Pill!
     var generateButton: Pill!
+    /// Library tab: Smart/Exact lives in this menu (on the macOSicons tab it's in Filters).
+    var searchModeButton: Pill!
     var generating = false
     var firstSearch = true
     /// The folder icon in the header, which previews the selected icon.
@@ -1658,7 +1661,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     init(folders: [URL]) {
         self.folders = folders
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 716),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 680),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -1740,13 +1743,23 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         smartPill.toolTip = "Smart: also finds related icons – in your library using Apple Intelligence on this Mac, and on macOSicons by what icons look like"
         exactPill.toolTip = "Exact: matches icon names only"
         modeTrack = SegmentTrack([smartPill, exactPill])
-        filtersButton = Pill("Filters", symbolName: "line.3.horizontal.decrease", tint: .systemBlue, kind: .momentary,
+        filtersButton = Pill("Filters", symbolName: "line.3.horizontal.decrease", tint: .systemGray, kind: .momentary,
                              target: self, action: #selector(showFilters(_:)))
         filtersButton.toolTip = "Filter macOSicons results"
-        generateButton = Pill("Generate", symbolName: "wand.and.stars", tint: .systemPurple, kind: .momentary,
+        generateButton = Pill("Generate", symbolName: "wand.and.stars", tint: .systemGray, kind: .momentary,
                               target: self, action: #selector(generateClicked(_:)))
         generateButton.toolTip = "Create new folder icons with macOSicons’ AI (uses your AI allowance)"
-        tagHolder = makeTagRow()
+        searchModeButton = Pill(settings.smart ? "Smart" : "Exact", symbolName: "line.3.horizontal.decrease", tint: .systemGray,
+                                kind: .momentary, target: self, action: #selector(showSearchMode(_:)))
+        searchModeButton.toolTip = "Smart finds related icons too; Exact matches names only"
+        makeTagChips()
+        tagsButton = NSButton(title: "Tags", target: self, action: #selector(showTags(_:)))
+        tagsButton.bezelStyle = .rounded
+        tagsButton.controlSize = .large
+        tagsButton.imagePosition = .imageLeading
+        glassify(tagsButton)
+        tagsButton.toolTip = "Finder tags for this folder"
+        updateTagsButton()
         optionsRow.orientation = .horizontal
         optionsRow.alignment = .centerY
         optionsRow.spacing = 8
@@ -1840,7 +1853,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         usageMeter = NSStackView(views: [searchesBar, generationsBar])
         usageMeter.spacing = 16
         usageMeter.isHidden = true
-        for v in [header, tagHolder, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, usageMeter, left, right] as [NSView] {
+        for v in [header, tagsButton, searchField, tabRow, suggestionRow, gridBackground, scroll, emptyLabel, status, usageMeter, left, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1854,13 +1867,12 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             tagBadge.bottomAnchor.constraint(equalTo: folderIcon.bottomAnchor, constant: 2),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -pad),
-            // Tags sit above the search so they're there on every tab.
-            tagHolder.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
-            tagHolder.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
-            tagHolder.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: tagsButton.leadingAnchor, constant: -16),
+            // The Tags button sits in the header so it's there on every tab.
+            tagsButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            tagsButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
-            searchField.topAnchor.constraint(equalTo: tagHolder.bottomAnchor, constant: 12),
+            searchField.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: pad),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -pad),
 
@@ -1903,7 +1915,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     // MARK: Tabs
 
     func showOptions(for tab: Int) {
-        optionsRow.setViews(tab == 1 ? [] : tab == 2 ? [modeTrack, filtersButton, generateButton] : [modeTrack], in: .leading)
+        optionsRow.setViews(tab == 1 ? [] : tab == 2 ? [filtersButton, generateButton] : [searchModeButton], in: .leading)
     }
 
     @objc func tabClicked(_ sender: Pill) { selectTab(sender.tag) }
@@ -2060,11 +2072,42 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
 
     func updateFiltersTitle() {
         let count = [settings.macOSOnly, settings.liquidGlass, settings.darkMode, settings.officialOnly].filter { $0 }.count
-        filtersButton.title = count == 0 ? "Filters" : "Filters \(count)"
+        filtersButton.title = (settings.smart ? "Smart" : "Exact") + (count == 0 ? "" : "  ·  \(count) filter" + (count == 1 ? "" : "s"))
+    }
+
+    func addSearchModeItems(to menu: NSMenu) {
+        let header = NSMenuItem(title: "Search", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        for (title, sym, smart) in [("Smart – also related icons", "sparkle.magnifyingglass", true), ("Exact – names only", "textformat", false)] {
+            let item = menu.addItem(withTitle: title, action: #selector(searchModeChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = settings.smart == smart ? .on : .off
+            item.tag = smart ? 1 : 0
+            item.image = symbol(sym, size: 13)
+        }
+    }
+
+    @objc func showSearchMode(_ sender: Pill) {
+        let menu = NSMenu()
+        addSearchModeItems(to: menu)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc func searchModeChosen(_ item: NSMenuItem) {
+        guard settings.smart != (item.tag == 1) else { return }
+        modeChanged(item.tag == 1 ? smartPill : exactPill)
+        searchModeButton.title = settings.smart ? "Smart" : "Exact"
+        updateFiltersTitle()
     }
 
     @objc func showFilters(_ sender: Pill) {
         let menu = NSMenu()
+        addSearchModeItems(to: menu)
+        menu.addItem(.separator())
+        let filtersHeader = NSMenuItem(title: "Show", action: nil, keyEquivalent: "")
+        filtersHeader.isEnabled = false
+        menu.addItem(filtersHeader)
         let items: [(String, String, Bool, Int)] = [
             ("macOS only (hide iOS icons)", "laptopcomputer", settings.macOSOnly, 1),
             ("Liquid Glass style", "drop.fill", settings.liquidGlass, 2),
@@ -2147,7 +2190,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
                 return
             }
             let pills = terms.map { term -> Pill in
-                let pill = Pill(term, symbolName: nil, tint: .systemPurple, kind: .momentary,
+                let pill = Pill(term, symbolName: nil, tint: .systemGray, kind: .momentary,
                                 target: self, action: #selector(self.suggestionClicked(_:)))
                 pill.toolTip = "Search for “\(term)”"
                 return pill
@@ -2314,7 +2357,8 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     }
 
     /// The row of your Finder tags. Selected ones are on all the chosen folders.
-    func makeTagRow() -> NSView {
+    /// Your Finder tags. Selected ones are on all the chosen folders.
+    func makeTagChips() {
         let onFolders = folders.map { tagEntries(of: $0).map(tagName) }
         let common = onFolders.dropFirst().reduce(Set(onFolders.first ?? [])) { $0.intersection($1) }
         var names: [String] = []
@@ -2328,30 +2372,47 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
             return chip
         }
         tagBadge.colours = tagChips.filter { $0.isOn && $0.colour != .none }.map(\.colour)
+    }
 
-        let label = NSTextField(labelWithString: "Tags")
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = .secondaryLabelColor
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        tagStack = NSStackView(views: tagChips)
-        tagStack.spacing = 6
-        tagStack.translatesAutoresizingMaskIntoConstraints = false
-        // Scrolls sideways if you have more tags than fit.
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasHorizontalScroller = false
-        scroll.hasVerticalScroller = false
-        scroll.horizontalScrollElasticity = .allowed
-        scroll.verticalScrollElasticity = .none
-        scroll.documentView = tagStack
-        NSLayoutConstraint.activate([
-            scroll.heightAnchor.constraint(equalToConstant: 26),
-            tagStack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor, constant: 1),
-            tagStack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-        ])
-        let row = NSStackView(views: [label, scroll])
-        row.spacing = 10
-        return glassCapsule(row, clear: true, padX: 12, padY: 3)
+    /// The button shows the selected tags' dots and names, e.g. "● ● Finance, Household".
+    func updateTagsButton() {
+        guard let tagsButton else { return }
+        let on = tagChips.filter(\.isOn)
+        tagsButton.title = on.isEmpty ? "Tags" : on.count <= 2 ? on.map(\.name).joined(separator: ", ") : "\(on.count) tags"
+        let colours = on.map(\.colour).prefix(4)
+        tagsButton.image = colours.isEmpty ? symbol("tag", size: 13) : NSImage(size: NSSize(width: 8 + CGFloat(colours.count - 1) * 7 + 4, height: 12), flipped: false) { rect in
+            for (i, c) in colours.enumerated() {
+                let dot = NSRect(x: 1 + CGFloat(i) * 7, y: 1, width: 10, height: 10)
+                NSColor.windowBackgroundColor.setFill(); NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1)).fill()
+                if c == .none {
+                    NSColor.secondaryLabelColor.setStroke(); let r = NSBezierPath(ovalIn: dot.insetBy(dx: 0.75, dy: 0.75)); r.lineWidth = 1.5; r.stroke()
+                } else { c.color.setFill(); NSBezierPath(ovalIn: dot).fill() }
+            }
+            return true
+        }
+        tagsButton.toolTip = on.isEmpty ? "Finder tags for this folder" : "Tags: " + on.map(\.name).joined(separator: ", ")
+    }
+
+    @objc func showTags(_ sender: NSButton) {
+        if tagPopover.isShown { tagPopover.close(); return }
+        let list = NSStackView(views: tagChips)
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 6
+        let hint = NSTextField(wrappingLabelWithString: "Click to add or remove. Right-click a tag to set its colour to match Finder.")
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.preferredMaxLayoutWidth = 200
+        let stack = NSStackView(views: [list, hint])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let controller = NSViewController()
+        controller.view = stack
+        tagPopover.contentViewController = controller
+        tagPopover.behavior = .transient
+        tagPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
     }
 
     func colourMenu(for chip: TagChip) -> NSMenu {
@@ -2390,6 +2451,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
     /// Update the header dots and redraw the symbol and emoji previews in the new colour.
     func tagsChanged() {
         tagBadge.colours = tagChips.filter { $0.isOn && $0.colour != .none }.map(\.colour)
+        updateTagsButton()
         let selected = collectionView.selectionIndexPaths
         for c in decorations { c.image = nil; c.loading = false }
         collectionView.reloadSections(IndexSet(integer: 1))

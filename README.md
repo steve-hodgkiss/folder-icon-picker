@@ -11,8 +11,8 @@ Change folder icons from Finder. Right-click a folder, choose **Quick Actions â†
 - **macOSicons** searches [macosicons.com](https://macosicons.com) and saves any icon you use to your library.
 - **Generate** (on the macOSicons tab) uses macOSicons' AI to draw new folder icons from a description. It shows how many generations you have left before it runs, and saves the results to your library. Each icon uses one AI generation from your macOSicons plan.
 - **Ideas** uses Apple Intelligence on your Mac to suggest other things to search for related to the folder name or search text.
-- **Smart** search also finds related icons, so "car" finds "BMW". **Exact** matches names only.
-- **Tags** shows your Finder tags. Click a tag to add or remove it, and select as many as you like. Only the tags you click change. Symbol and emoji folders take the colour of the last selected tag.
+- **Smart** search also finds related icons, so "car" finds "BMW". **Exact** matches names only. Switch between them in the Filters menu (or the Smart/Exact menu on the Library tab).
+- **Tags** (top right) shows the folder's Finder tags. Click it to add or remove tags, as many as you like. Only the tags you click change. Symbol and emoji folders take the colour of the last selected tag.
 
 Click an icon to preview it on the folder, then double-click or press Return to apply it. **Choose Fileâ€¦** uses any image and **Remove Icon** restores the standard folder. Several folders can be changed at once.
 
