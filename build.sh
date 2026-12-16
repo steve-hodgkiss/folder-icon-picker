@@ -34,8 +34,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Use the system folder icon as the app icon.
-ICON=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns
+# App icon: icon/AppIcon.icns (made by icon/make-icon.swift); the system folder icon if it's missing.
+ICON=icon/AppIcon.icns
+[[ -f $ICON ]] || ICON=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns
 if [[ -f $ICON ]]; then
   cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
   /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist"
