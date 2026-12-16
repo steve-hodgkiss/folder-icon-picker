@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Builds "Set Folder Icon.app" into the given folder (default: ./build).
+# Builds "Set Folder Icon.app" into the given folder (default: ./build.noindex).
 # Used by install.sh and by the Homebrew formula.
 set -euo pipefail
 cd "${0:A:h}"
 
-OUT="${1:-build}"
+OUT="${1:-build.noindex}"   # .noindex: keeps test builds out of Spotlight and Launchpad
 VERSION="$(<VERSION)"
 # Build and sign in a temporary folder: iCloud Drive keeps adding file metadata
 # that codesign rejects, so the finished app is copied to $OUT afterwards.
