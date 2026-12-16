@@ -1,5 +1,8 @@
 # Set Folder Icon
 
+> **This repository is archived.** Set Folder Icon now lives at **[steve-hodgkiss/set-folder-icon](https://github.com/steve-hodgkiss/set-folder-icon)**, starting at version 2.0.0.
+> If you installed it with Homebrew, `brew upgrade` moves you across. Then run `set-folder-icon setup`.
+
 Change folder icons from Finder. Right-click a folder, choose **Quick Actions → Set Folder Icon…** and pick an icon.
 
 ![Set Folder Icon showing SF Symbol and emoji folders for a Recipes folder](docs/screenshot.png)
