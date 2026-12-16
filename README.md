@@ -14,7 +14,7 @@ Change folder icons from Finder. Right-click a folder, choose **Quick Actions �
 - **Smart** search also finds related icons, so "car" finds "BMW". **Exact** matches names only. Switch between them in the Filters menu (or the Smart/Exact menu on the Library tab).
 - **Tags** (top right) shows the folder's Finder tags. Click it to add or remove tags, as many as you like. Only the tags you click change. Symbol and emoji folders take the colour of the last selected tag.
 
-Click an icon to preview it on the folder, then double-click or press Return to apply it. **Choose File…** uses any image and **Remove Icon** restores the standard folder. Several folders can be changed at once.
+Click an icon to preview it on the folder, then double-click or press Return to apply it. **Choose File…** uses any image and **Remove Icon** restores the standard folder (it only appears when the folder has a custom icon). Several folders can be changed at once.
 
 The Settings menu (cog icon) has the API key, library folder and About.
 
@@ -33,7 +33,7 @@ brew install steve-hodgkiss/tap/folder-icon-picker
 folder-icon-picker setup
 ```
 
-`setup` copies the app to `~/Applications` and adds the Quick Action to Finder. To update:
+`setup` copies the app to `~/Applications` (the Applications folder inside your home folder, not the main one) and adds the Quick Action to Finder. To update:
 
 ```bash
 brew upgrade folder-icon-picker && folder-icon-picker setup
@@ -55,7 +55,7 @@ Choose **macOSicons API Key…** from the Settings menu and paste the key from y
 
 After an update macOS may ask for your Mac login password to read the key. Click **Always Allow**. Each build is signed locally, so the Keychain treats it as a new app.
 
-To save your monthly allowance, online searches only run on the macOSicons tab, after you stop typing, and aren't repeated. The macOSicons tab shows how many searches you have left and when they reset.
+To save your monthly allowance, online searches only run on the macOSicons tab, after you stop typing, and aren't repeated. The macOSicons tab shows how many searches and AI icons you have left this month. Hover over a bar to see when they reset.
 
 ## Command line
 
