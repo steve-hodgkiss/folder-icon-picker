@@ -2399,17 +2399,22 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 6
-        let hint = NSTextField(wrappingLabelWithString: "Click to add or remove. Right-click a tag to set its colour to match Finder.")
+        let hint = NSTextField(wrappingLabelWithString: "Click to add or remove.\nRight-click to set a colour.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
-        hint.preferredMaxLayoutWidth = 200
         let stack = NSStackView(views: [list, hint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        // Size the popover to its contents, so nothing is cut off.
+        let width = max(180, (tagChips.map { $0.fittingSize.width }.max() ?? 0) + 28)
+        hint.preferredMaxLayoutWidth = width - 28
+        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
+        stack.layoutSubtreeIfNeeded()
         let controller = NSViewController()
         controller.view = stack
+        controller.preferredContentSize = NSSize(width: width, height: stack.fittingSize.height)
         tagPopover.contentViewController = controller
         tagPopover.behavior = .transient
         tagPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
