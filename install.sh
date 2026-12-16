@@ -6,4 +6,4 @@ cd "${0:A:h}"
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 ./build.sh "$BUILD"
-./folder-icon-picker setup --copy "$BUILD/Folder Icon Picker.app"
+./folder-icon-picker setup --copy "$BUILD/Set Folder Icon.app"

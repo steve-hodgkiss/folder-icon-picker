@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds "Folder Icon Picker.app" into the given folder (default: ./build).
+# Builds "Set Folder Icon.app" into the given folder (default: ./build).
 # Used by install.sh and by the Homebrew formula.
 set -euo pipefail
 cd "${0:A:h}"
@@ -10,10 +10,10 @@ VERSION="$(<VERSION)"
 # that codesign rejects, so the finished app is copied to $OUT afterwards.
 WORK="$(mktemp -d "${FIP_BUILD_TMP:-${TMPDIR:-/tmp}}/fip-build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-APP="$WORK/Folder Icon Picker.app"
+APP="$WORK/Set Folder Icon.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-echo "Building Folder Icon Picker $VERSION…"
+echo "Building Set Folder Icon $VERSION…"
 swiftc -O -swift-version 5 -o "$APP/Contents/MacOS/FolderIconPicker" main.swift
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -21,8 +21,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Folder Icon Picker</string>
-  <key>CFBundleDisplayName</key><string>Folder Icon Picker</string>
+  <key>CFBundleName</key><string>Set Folder Icon</string>
+  <key>CFBundleDisplayName</key><string>Set Folder Icon</string>
   <key>CFBundleIdentifier</key><string>local.folder-icon-picker</string>
   <key>CFBundleExecutable</key><string>FolderIconPicker</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -46,7 +46,7 @@ xattr -cr "$APP"
 codesign --force --options runtime --sign - "$APP"
 
 mkdir -p "$OUT"
-rm -rf "$OUT/Folder Icon Picker.app"
-ditto --noextattr "$APP" "$OUT/Folder Icon Picker.app"
-codesign --verify "$OUT/Folder Icon Picker.app"
-echo "Built $OUT/Folder Icon Picker.app"
+rm -rf "$OUT/Set Folder Icon.app"
+ditto --noextattr "$APP" "$OUT/Set Folder Icon.app"
+codesign --verify "$OUT/Set Folder Icon.app"
+echo "Built $OUT/Set Folder Icon.app"

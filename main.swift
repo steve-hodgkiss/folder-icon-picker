@@ -1,4 +1,4 @@
-// Folder Icon Picker
+// Set Folder Icon
 // Pick an icon for one or more folders from your "Mac Icons" iCloud folder or from
 // macOSicons.com, save downloads into "Mac Icons", and apply it. No admin rights needed.
 // Apple Intelligence (on-device) suggests search ideas from the folder's name.
@@ -679,7 +679,7 @@ enum APIKey {
         guard isValid(key) else { return false }
         var add = base
         add[kSecValueData as String] = Data(key.utf8)
-        add[kSecAttrLabel as String] = "Folder Icon Picker – macOSicons API key"
+        add[kSecAttrLabel as String] = "Set Folder Icon – macOSicons API key"
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 }
@@ -1674,7 +1674,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         super.init()
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.title = "Folder Icon Picker"
+        window.title = "Set Folder Icon"
         window.minSize = NSSize(width: 600, height: 440)
         window.delegate = self
         window.isReleasedWhenClosed = false
@@ -2742,7 +2742,7 @@ final class PickerController: NSObject, NSWindowDelegate, NSCollectionViewDataSo
         show.target = self
         show.image = symbol("magnifyingglass", size: 13)
         menu.addItem(.separator())
-        let about = menu.addItem(withTitle: "About Folder Icon Picker", action: #selector(showAbout), keyEquivalent: "")
+        let about = menu.addItem(withTitle: "About Set Folder Icon", action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         about.image = symbol("info.circle", size: 13)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
@@ -2862,9 +2862,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Folder Icon Picker", action: #selector(showAbout), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "About Set Folder Icon", action: #selector(showAbout), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Folder Icon Picker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Set Folder Icon", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
         let editItem = NSMenuItem()

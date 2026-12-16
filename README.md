@@ -1,8 +1,8 @@
-# Folder Icon Picker
+# Set Folder Icon
 
 Change folder icons from Finder. Right-click a folder, choose **Quick Actions → Set Folder Icon…** and pick an icon.
 
-![Folder Icon Picker showing SF Symbol and emoji folders for a Recipes folder](docs/screenshot.png)
+![Set Folder Icon showing SF Symbol and emoji folders for a Recipes folder](docs/screenshot.png)
 
 ## Features
 
